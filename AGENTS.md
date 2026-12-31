@@ -229,7 +229,9 @@ verified HTTPS. `DatabaseInit` authenticates; connections share one token per
 database. The driver verifies the server proof before sending the token and
 refreshes it before expiry. A 401 may be replayed once after a successful login;
 the server must challenge before executing. A transport failure is never
-replayed; an interrupted upload invalidates its token for the next request.
+replayed; native requests use fresh sockets because libcurl can automatically
+retry an ambiguous failure on a reused socket. An interrupted upload invalidates
+its token for the next request.
 
 Don't model Core auth on this driver's options or on Firebolt 2.0 SaaS — service
 accounts, `account_name` and control-plane engine resolution belong to FB2 mode only.

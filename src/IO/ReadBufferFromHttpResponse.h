@@ -40,7 +40,6 @@ struct CurlHandles
     ReadBufferFromHttpResponse * holder = nullptr;
     // The id of the last response started on these handles.
     uint64_t last_response_id = 0;
-    bool request_started = false; // Native SCRAM prevents an automatic transport replay.
 
     CurlHandles()
     {

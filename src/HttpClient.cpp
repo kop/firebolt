@@ -60,15 +60,6 @@ namespace
         return CURL_SEEKFUNC_OK;
     }
 
-    int preventTransportReplay(void * data, char *, char *, int, int)
-    {
-        auto & request_started = *static_cast<bool *>(data);
-        if (request_started)
-            return CURL_PREREQFUNC_ABORT;
-        request_started = true;
-        return CURL_PREREQFUNC_OK;
-    }
-
     using HeaderList = std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>;
 
     bool appendHeader(HeaderList & headers, const char * header)
@@ -174,11 +165,12 @@ StartedResponse HttpClient::sendAndAwaitResponseStart(std::initializer_list<cons
             return failedRequest(std::move(status));
         }
     }
-    // libcurl may otherwise automatically resend a POST on a reused connection
-    // after a receive error. Store the flag on CurlHandles: a stream can outlive this call.
+    // libcurl may automatically resend a POST after a receive error on a reused
+    // socket. Native requests use fresh sockets so only a verified HTTP 401
+    // can trigger replay. The handle still retains its DNS and TLS session caches.
     if (native_session
-        && (curl_easy_setopt(handles->easy, CURLOPT_PREREQFUNCTION, preventTransportReplay) != CURLE_OK
-            || curl_easy_setopt(handles->easy, CURLOPT_PREREQDATA, &handles->request_started) != CURLE_OK))
+        && (curl_easy_setopt(handles->easy, CURLOPT_FRESH_CONNECT, 1L) != CURLE_OK
+            || curl_easy_setopt(handles->easy, CURLOPT_FORBID_REUSE, 1L) != CURLE_OK))
         return failedRequest({ADBC_STATUS_IO, "Could not configure native SCRAM query request"});
     // The headers are rebuilt per attempt: a retry after re-authentication must
     // carry the new token.
@@ -195,7 +187,6 @@ StartedResponse HttpClient::sendAndAwaitResponseStart(std::initializer_list<cons
             if (!appendHeader(headers, header))
                 return failedRequest({ADBC_STATUS_INTERNAL, "Could not allocate query HTTP headers"});
 
-        handles->request_started = false;
         StartedResponse started;
         HttpResponse & resp = started.response;
         started.body = std::make_unique<ReadBufferFromHttpResponse>(handles, headers.get(), idle_timeout_sec);

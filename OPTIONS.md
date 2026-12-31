@@ -71,9 +71,10 @@ Invalid UTF-8 and passwords rejected by SASLprep fail `Init`.
 
 `Init` logs in and verifies the server proof. Connections from the same database
 share the token. The driver refreshes it before expiry and retries a query or
-upload once after an HTTP 401. A transport failure does not cause a replay. Each
-login round has a 30-second timeout, reduced to `firebolt.timeout_sec` when that
-option is positive and less than 30 seconds.
+upload once after an HTTP 401. Native queries and uploads use fresh connections
+so an ambiguous transport failure cannot cause an automatic replay. Each login
+round has a 30-second timeout, reduced to `firebolt.timeout_sec` when that option
+is positive and less than 30 seconds.
 
 See [docs/authentication.md](docs/authentication.md) for login examples.
 

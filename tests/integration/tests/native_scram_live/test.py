@@ -17,7 +17,9 @@
 Set FIREBOLT_NATIVE_URL, FIREBOLT_NATIVE_CA, FIREBOLT_NATIVE_USER and
 FIREBOLT_NATIVE_PASSWORD. For the restart test, set FIREBOLT_NATIVE_RESTART to
 the path of an executable that restarts that server on the same endpoint,
-preserving its data. Start without configured session signing keys.
+preserving its data. Start without configured session signing keys. To exercise
+a comma in the username, configure it on the bootstrap administrator; SQL user
+creation does not allow commas.
 """
 
 import os
@@ -77,7 +79,7 @@ def scalar(connection, sql):
         return cursor.fetchone()[0]
 
 
-def control_token(options):
+def control_login(options):
     def post(authorization):
         return requests.post(
             options["uri"].rstrip("/") + "/auth/session",
@@ -100,10 +102,12 @@ def control_token(options):
     server = fields(challenge)
     assert server["r"].startswith(nonce)
     final = f"c=biws,r={server['r']}"
+    salt = unb64(server["s"])
+    iterations = int(server["i"])
     client, signature = proofs(
         options["password"],
-        unb64(server["s"]),
-        int(server["i"]),
+        salt,
+        iterations,
         first,
         challenge,
         final,
@@ -116,27 +120,42 @@ def control_token(options):
     info = fields(response.headers["Authentication-Info"])
     assert info["sid"] == params["sid"]
     assert unb64(info["data"]) == ("v=" + signature).encode()
-    return response.json()["access_token"]
+    result = response.json()
+    assert result["expires_in"] == 5
+    return result["access_token"], iterations, len(salt)
 
 
-def verifier(password):
-    salt = secrets.token_bytes(24)
-    _, stored, server = keys(password, salt, 4096)
-    return f"SCRAM-SHA-256$4096:{b64(salt)}${b64(stored)}:{b64(server)}"
+def verifier(password, iterations, salt_size):
+    salt = secrets.token_bytes(salt_size)
+    _, stored, server = keys(password, salt, iterations)
+    return f"SCRAM-SHA-256${iterations}:{b64(salt)}${b64(stored)}:{b64(server)}"
+
+
+def query_with_token(options, token):
+    return requests.post(
+        options["uri"],
+        data=b"SELECT 1",
+        headers={"Authorization": f"Bearer {token}"},
+        verify=options["firebolt.ssl_certificate_path"],
+        timeout=10,
+        allow_redirects=False,
+    )
 
 
 def test_users_and_login_errors(options):
     suffix = secrets.token_hex(4)
-    changed = f"adbc={suffix},unicode"
+    changed = f"adbc={suffix}.unicode"
     imported = f"adbc_imported_{suffix}"
     unicode_pw = "full\u00a0width\u2168\u00ad"
     imported_pw = secrets.token_urlsafe(20)
+    _, iterations, salt_size = control_login(options)
     with connect(options) as admin:
         assert scalar(admin, "SELECT session_user()") == options["username"]
         try:
             execute(admin, f"CREATE USER \"{changed}\" WITH PASSWORD '{unicode_pw}'")
             execute(
-                admin, f"CREATE USER {imported} WITH PASSWORD '{verifier(imported_pw)}'"
+                admin,
+                f"CREATE USER {imported} WITH PASSWORD '{verifier(imported_pw, iterations, salt_size)}'",
             )
             for username, password in ((changed, unicode_pw), (imported, imported_pw)):
                 with connect(options, username=username, password=password) as user:
@@ -162,7 +181,7 @@ def test_users_and_login_errors(options):
 
 def test_refresh_preserves_queries_metadata_and_transactions(options):
     table = f"adbc_native_{secrets.token_hex(4)}"
-    expired_control = control_token(options)
+    expired_control, _, _ = control_login(options)
     with connect(options) as connection:
         assert scalar(connection, "SELECT 1") == 1
         assert connection.adbc_get_info()
@@ -175,19 +194,18 @@ def test_refresh_preserves_queries_metadata_and_transactions(options):
             transaction_open = True
             execute(connection, f"INSERT INTO {table} VALUES ('in transaction')")
             time.sleep(5.2)
-            response = requests.post(
-                options["uri"],
-                data=b"SELECT 1",
-                headers={"Authorization": f"Bearer {expired_control}"},
-                verify=options["firebolt.ssl_certificate_path"],
-                timeout=10,
-                allow_redirects=False,
-            )
-            assert response.status_code == 401
+            assert query_with_token(options, expired_control).status_code == 401
             connection.commit()
             connection.adbc_connection.set_options(**{AUTOCOMMIT: "true"})
             transaction_open = False
             assert scalar(connection, f"SELECT count(*) FROM {table}") == 2
+            assert (
+                scalar(
+                    connection,
+                    f"SELECT count(*) FROM {table} WHERE value = 'in transaction'",
+                )
+                == 1
+            )
             time.sleep(5.2)
             with connection.cursor() as cursor:
                 cursor.adbc_ingest(
@@ -205,21 +223,14 @@ def test_rejected_token_after_restart(options):
     restart = os.environ.get("FIREBOLT_NATIVE_RESTART")
     if not restart:
         pytest.skip("set FIREBOLT_NATIVE_RESTART to the restart executable")
-    previous = control_token(options)
+    previous, _, _ = control_login(options)
     # Start the clock before the driver's login to make the check conservative.
     started = time.monotonic()
     with connect(options) as connection:
         assert scalar(connection, "SELECT 1") == 1
+        assert query_with_token(options, previous).status_code == 200
         subprocess.run([restart], check=True, timeout=60)
-        response = requests.post(
-            options["uri"],
-            data=b"SELECT 1",
-            headers={"Authorization": f"Bearer {previous}"},
-            verify=options["firebolt.ssl_certificate_path"],
-            timeout=10,
-            allow_redirects=False,
-        )
-        assert response.status_code == 401
+        assert query_with_token(options, previous).status_code == 401
         assert time.monotonic() - started < 4.5, (
             "restart must finish before proactive refresh"
         )
@@ -243,6 +254,7 @@ def test_failed_refresh_after_user_changes(options, change):
                         f"ALTER USER {username} SET PASSWORD '{secrets.token_urlsafe(24)}'",
                     )
                     time.sleep(5.2)
+                # The driver must surface the failed re-login to the caller.
                 with pytest.raises(adbc.Error, match="SCRAM credentials rejected"):
                     scalar(user, "SELECT session_user()")
         finally:

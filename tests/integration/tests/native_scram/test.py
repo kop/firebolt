@@ -36,6 +36,7 @@ class ScramServer:
         self.exchanges = {}
         self.logins = 0
         self.current_token = None
+        self.issued_at = None
         self.query_tokens = []
         self.reject_query = False
         self.reject_login = False
@@ -113,6 +114,7 @@ class ScramServer:
         if self.bad_proof:
             server = b64(bytes(32))
         self.current_token = secrets.token_urlsafe(24)
+        self.issued_at = time.monotonic()
         body = json.dumps(
             {
                 "access_token": self.current_token,
@@ -193,13 +195,12 @@ def test_login_and_one_401_replay(native_mock):
 
 def test_concurrent_connections_share_proactive_refresh(native_mock):
     protocol, _, options = native_mock
-    protocol.ttl = 1
+    protocol.ttl = 10
     with adbc.AdbcDatabase(driver=ADBC_DRIVER_PATH, **options) as database:
         assert protocol.logins == 1
-        old_token = protocol.current_token
-        time.sleep(1.05)
+        old_expiry = protocol.issued_at + protocol.ttl
         protocol.ttl = 30
-        barrier = threading.Barrier(4)
+        barrier = threading.Barrier(5)
 
         def run_query():
             with (
@@ -211,9 +212,14 @@ def test_concurrent_connections_share_proactive_refresh(native_mock):
                 statement.execute_update()
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(lambda _: run_query(), range(4)))
+            pending = [pool.submit(run_query) for _ in range(4)]
+            # Wait until inside the driver's refresh margin, then release the workers.
+            time.sleep(max(0, old_expiry - 0.8 - time.monotonic()))
+            barrier.wait(timeout=5)
+            for future in pending:
+                future.result()
         assert protocol.logins == 2
-        assert protocol.current_token != old_token
+        assert protocol.issued_at < old_expiry
         assert protocol.query_tokens == [f"Bearer {protocol.current_token}"] * 4
 
 
@@ -257,7 +263,6 @@ def test_login_failures_do_not_emit_secrets(native_mock, failure):
 def test_interrupted_upload_is_not_replayed_and_invalidates_token(native_mock):
     protocol, _, options = native_mock
     with connect(options) as connection, connection.cursor() as cursor:
-        query(connection)  # Prime the connection curl would otherwise replay on.
         protocol.close_upload = True
         with pytest.raises(adbc.Error):
             cursor.adbc_ingest(
