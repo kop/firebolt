@@ -26,7 +26,7 @@ namespace firebolt::adbc::native
 namespace
 {
     constexpr std::string_view SCHEME = "SCRAM-SHA-256";
-    constexpr size_t MAX_SID_SIZE = 4096;
+    constexpr size_t MAX_SESSION_ID_SIZE = 4096;
     constexpr size_t MAX_AUTH_DATA_SIZE = 2732; // Base64 of a 2048-byte server-first message.
     constexpr auto MAX_TRACKED_LIFETIME = std::chrono::hours(24 * 365);
 
@@ -52,7 +52,7 @@ namespace
 
     std::optional<AuthFields> parseAuthFields(std::string_view header)
     {
-        if (header.size() > MAX_SID_SIZE + MAX_AUTH_DATA_SIZE + 32)
+        if (header.size() > MAX_SESSION_ID_SIZE + MAX_AUTH_DATA_SIZE + 32)
             return std::nullopt;
         const size_t comma = header.find(',');
         if (comma == std::string_view::npos)
@@ -65,7 +65,7 @@ namespace
             return std::nullopt;
         const auto sid = first.substr(4);
         const auto data = second.substr(5);
-        if (sid.empty() || sid.size() > MAX_SID_SIZE || !std::ranges::all_of(sid, isSidByte) || data.empty()
+        if (sid.empty() || sid.size() > MAX_SESSION_ID_SIZE || !std::ranges::all_of(sid, isSidByte) || data.empty()
             || data.size() > MAX_AUTH_DATA_SIZE)
             return std::nullopt;
         return AuthFields{sid, data};
