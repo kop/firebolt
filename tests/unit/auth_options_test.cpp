@@ -14,6 +14,7 @@
 
 // firebolt.auth_type: one explicit method, each with its own credential keys.
 // Driven through the public ADBC entry points.
+#include <curl/curl.h>
 #include <gtest/gtest.h>
 
 #include "Status.h"
@@ -128,6 +129,49 @@ TEST(AuthTypeTest, PasswordIsNotImplementedYet)
         {{"uri", kUri}, {"firebolt.auth_type", "password"}, {"username", "alice"}, {"password", "pw"}},
         ADBC_STATUS_NOT_IMPLEMENTED,
         "password");
+}
+
+TEST(AuthTypeTest, NativeScramRequiresItsCredentialsAndVerifiedTls)
+{
+    ExpectRejected({{"uri", kUri}, {"firebolt.auth_type", "native_scram"}}, ADBC_STATUS_INVALID_ARGUMENT, "username");
+    ExpectRejected(
+        {{"uri", kUri}, {"firebolt.auth_type", "native_scram"}, {"username", "alice"}}, ADBC_STATUS_INVALID_ARGUMENT, "password");
+    for (const char * uri :
+         {kUri,
+          "firebolt://localhost/db?ssl_mode=disable",
+          "https://localhost/query",
+          "https://localhost/query/..",
+          "https://localhost/?",
+          "https://localhost/#",
+          "https://user:sentinel@localhost/",
+          "firebolt://localhost/db?other=sentinel"})
+    {
+        auto result = InitWith({{"uri", uri}, {"firebolt.auth_type", "native_scram"}, {"username", "alice"}, {"password", "pw"}});
+        EXPECT_EQ(result.code, ADBC_STATUS_INVALID_ARGUMENT) << result.message;
+        EXPECT_EQ(result.message.find("sentinel"), std::string::npos);
+    }
+    ExpectRejected(
+        {{"uri", kUri},
+         {"firebolt.auth_type", "native_scram"},
+         {"username", "alice"},
+         {"password", "pw"},
+         {"firebolt.access_token", "jwt"}},
+        ADBC_STATUS_INVALID_ARGUMENT,
+        "firebolt.access_token");
+    ExpectRejected(
+        {{"uri", kUri}, {"firebolt.auth_type", "native_scram"}, {"username", "alice"}, {"password", "pw"}, {"firebolt.account", "acct"}},
+        ADBC_STATUS_INVALID_ARGUMENT,
+        "native_scram");
+}
+
+TEST(AuthTypeTest, NativeScramRefusesBuildWithoutTls)
+{
+    if (curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_SSL)
+        GTEST_SKIP() << "Driver built with TLS";
+    ExpectRejected(
+        {{"uri", "https://localhost"}, {"firebolt.auth_type", "native_scram"}, {"username", "alice"}, {"password", "pw"}},
+        ADBC_STATUS_INVALID_ARGUMENT,
+        "requires a driver built with TLS");
 }
 
 TEST(AuthTypeTest, PasswordNeverAppearsInAnError)

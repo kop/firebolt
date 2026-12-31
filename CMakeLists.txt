@@ -356,7 +356,7 @@ elseif (WITH_SSL AND WIN32)
     set(_native_crypto src/native/CryptoCng.cpp)
     set(_native_crypto_libraries bcrypt crypt32)
 endif ()
-set(_native_sources src/native/Scram.cpp ${_native_crypto})
+set(_native_sources src/native/Scram.cpp src/native/Session.cpp ${_native_crypto})
 
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Version.h.in"
@@ -379,6 +379,7 @@ add_library(adbc_driver_firebolt SHARED
     src/FireboltUri.cpp
     ${_fb2_sources}
     ${_native_sources}
+    src/native/HttpLogin.cpp
 )
 
 set_target_properties(adbc_driver_firebolt PROPERTIES
@@ -409,17 +410,14 @@ target_link_libraries(adbc_driver_firebolt PRIVATE
     ${_nanoarrow_ipc_target}
     ${_ipc_codec_targets}
     adbc_saslprep
-    ${_native_crypto_libraries}
 )
 if (UNIX)
     target_link_libraries(adbc_driver_firebolt PRIVATE m pthread)
 endif ()
 if (_use_boringssl)
-    target_link_libraries(adbc_driver_firebolt PRIVATE
-        adbc_ssl
-        adbc_crypto
-    )
+    target_link_libraries(adbc_driver_firebolt PRIVATE adbc_ssl)
 endif ()
+target_link_libraries(adbc_driver_firebolt PRIVATE ${_native_crypto_libraries})
 
 if (UNIX AND NOT APPLE)
     if (FIREBOLT_ADBC_STATIC_LIBSTDCXX)
@@ -503,6 +501,7 @@ if (FIREBOLT_ADBC_BUILD_TESTS)
         tests/unit/read_buffer_from_memory_test.cpp
         tests/unit/saslprep_test.cpp
         tests/unit/native_scram_test.cpp
+        tests/unit/native_session_test.cpp
         ${_native_sources}
         src/FireboltUri.cpp
         ${_fb2_tests}

@@ -23,19 +23,20 @@ namespace firebolt::adbc
 {
 
 // The "firebolt.auth_type" database option.  It is always explicit, never
-// inferred from the credentials, and each method owns its own credential keys, so
-// adding a method can never change what an existing configuration means.
+// inferred from the credentials, so adding a method does not change existing configurations.
 enum class AuthType
 {
     None, // authentication disabled: no Authorization header
     Password, // `username` / `password`
+    NativeScram, // `username` / `password` via SCRAM-SHA-256 over TLS
     ServiceAccount, // firebolt.service_account.* — FB2 SaaS only
     AccessToken, // firebolt.access_token — a bearer token obtained elsewhere
 };
 
-inline constexpr std::array<std::pair<AuthType, std::string_view>, 4> kAuthTypeNames = {{
+inline constexpr std::array<std::pair<AuthType, std::string_view>, 5> kAuthTypeNames = {{
     {AuthType::None, "none"},
     {AuthType::Password, "password"},
+    {AuthType::NativeScram, "native_scram"},
     {AuthType::ServiceAccount, "service_account"},
     {AuthType::AccessToken, "access_token"},
 }};

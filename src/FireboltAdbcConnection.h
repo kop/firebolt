@@ -30,6 +30,11 @@ namespace fb2
     class Fb2LegacyMode;
 }
 
+namespace native
+{
+    class Session;
+}
+
 struct FireboltConnection
 {
     FireboltDatabase * db = nullptr; // borrowed
@@ -38,6 +43,7 @@ struct FireboltConnection
     std::string url;
     // FB2 SaaS (Legacy) mode hook: the database's mode, null on the Core path.
     std::shared_ptr<fb2::Fb2LegacyMode> fb2;
+    std::shared_ptr<native::Session> native_session;
     std::unique_ptr<HttpClient> http;
     std::unordered_map<std::string, std::string> session_params;
     // ADBC requires ConnectionGetOption to be thread-safe with itself. Other

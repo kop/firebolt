@@ -139,17 +139,16 @@ private:
     const FireboltConnection & fb_conn;
 
     std::string buildUrl(const std::unordered_map<std::string, std::string> & session_params) const;
-    static curl_slist * buildAuthHeader(const std::string & token);
-    void applyTlsOptions() const;
     // The response to a request made while a result stream is open.
     static StartedResponse refuseWhileResultStreamOpen();
     // The easy handle, reset for a new request; nullptr while a result stream holds
     // it.  Every request takes the handle here.
     CURL * takeHandle();
     // Sends the request configured on the easy handle, with `extra_headers`, and
-    // waits for its response to start.  In FB2 SaaS (Legacy) mode a 401
-    // re-authenticates and retries once.
-    StartedResponse sendAndAwaitResponseStart(std::initializer_list<const char *> extra_headers, long idle_timeout_sec);
+    // waits for its response to start. Native SCRAM and FB2 can refresh and
+    // retry once on a 401. An interrupted upload invalidates its native token.
+    StartedResponse
+    sendAndAwaitResponseStart(std::initializer_list<const char *> extra_headers, long idle_timeout_sec, bool upload = false);
     void parseResponseHeaders(HttpResponse & resp) const;
     // Reads the rest of a started response into its `body`.
     static HttpResponse readWholeResponse(StartedResponse started);

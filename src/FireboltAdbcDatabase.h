@@ -29,12 +29,17 @@ namespace fb2
     class Fb2LegacyMode;
 }
 
+namespace native
+{
+    class Session;
+}
+
 struct FireboltDatabase
 {
     std::string url; // "uri" — the HTTP query endpoint, e.g. "http://localhost:3473"
     AuthType auth_type = AuthType::None; // "firebolt.auth_type"
-    std::string username; // "username" — auth_type password
-    std::string password; // "password" — auth_type password
+    std::string username; // "username" — auth_type password or native_scram
+    std::string password; // "password" — auth_type password or native_scram
     std::string token; // "firebolt.access_token" — bearer token, auth_type access_token
     std::string database; // "firebolt.database" — database name (optional)
     long timeout_sec = 0; // "firebolt.timeout_sec" — 0 means no timeout (libcurl default)
@@ -46,6 +51,7 @@ struct FireboltDatabase
     // FB2 SaaS (Legacy) mode hook: created by the first FB2 option, null on the Core
     // path.  When set, DatabaseInit resolves `url` instead of reading it from "uri".
     std::shared_ptr<fb2::Fb2LegacyMode> fb2;
+    std::shared_ptr<native::Session> native_session;
 
     // First rejected option, held until DatabaseInit reports it.  See the note in
     // DatabaseSetOption for why a bad option is not refused on the spot.

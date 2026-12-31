@@ -167,7 +167,7 @@ std::optional<ParsedUrl> parseUrl(const std::string & url) noexcept
 try
 {
     const std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> parsed(curl_url(), &curl_url_cleanup);
-    if (!parsed || curl_url_set(parsed.get(), CURLUPART_URL, url.c_str(), CURLU_NON_SUPPORT_SCHEME) != CURLUE_OK)
+    if (!parsed || curl_url_set(parsed.get(), CURLUPART_URL, url.c_str(), CURLU_NON_SUPPORT_SCHEME | CURLU_PATH_AS_IS) != CURLUE_OK)
         return std::nullopt;
     std::optional<std::string> scheme = urlPart(parsed.get(), CURLUPART_SCHEME); // libcurl lowercases it
     std::optional<std::string> host = urlPart(parsed.get(), CURLUPART_HOST);
@@ -178,7 +178,10 @@ try
         std::move(*scheme),
         std::move(*host),
         urlPart(parsed.get(), CURLUPART_PORT, CURLU_DEFAULT_PORT).value_or(""),
-        urlPart(parsed.get(), CURLUPART_USER).has_value()};
+        urlPart(parsed.get(), CURLUPART_USER).has_value(),
+        urlPart(parsed.get(), CURLUPART_PATH).value_or(""),
+        urlPart(parsed.get(), CURLUPART_QUERY, CURLU_GET_EMPTY),
+        urlPart(parsed.get(), CURLUPART_FRAGMENT, CURLU_GET_EMPTY).has_value()};
 }
 catch (...)
 {
