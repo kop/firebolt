@@ -106,8 +106,8 @@ struct ScramServer
             200,
             {},
             "sid=" + sid + ", data=" + encodeBase64("v=" + encodeBase64(asBytes(server_signature))),
-            "{\"access_token\":\"token-" + std::to_string(rounds)
-                + "\",\"token_type\":\"Bearer\",\"expires_in\":" + std::to_string(expires_in) + '}'};
+            R"({"access_token":"token-)" + std::to_string(rounds) + R"(","token_type":"Bearer","expires_in":)" + std::to_string(expires_in)
+                + '}'};
     }
 
     static LoginReply badRequest()
