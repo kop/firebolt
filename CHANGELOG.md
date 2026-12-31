@@ -22,10 +22,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Native password login with `firebolt.auth_type=native_scram` over verified
+  HTTPS. The password stays on the client; the database shares and refreshes
+  its SCRAM session token across connections.
+
 ### Changed
 
 - **Breaking: authentication is chosen with `firebolt.auth_type`**, and each
-  method has its own credential keys. The method is never inferred, so a
+  method accepts specific credential keys. The method is never inferred, so a
   credential key of another method fails `Init`. See
   [OPTIONS.md](OPTIONS.md#authentication).
   - `none` (the default): authentication disabled, as before.

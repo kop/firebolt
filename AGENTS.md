@@ -100,9 +100,10 @@ Beyond what pre-commit and clang-tidy enforce:
 - **No dependency discovery in CMake** — no `find_package`, `find_library`,
   `find_path`, `find_program`, or `FetchContent` for required deps. Every non-system
   dep lives under `submodule/` and is linked statically: curl, nanoarrow, zstd
-  and lz4 (decompression only, for compressed Arrow IPC), nlohmann/json (header-only, pinned to packdb's `v3.12.0`), googletest, and
-  BoringSSL on Linux and macOS (Windows uses Schannel). System runtime libraries
-  stay dynamic.
+  and lz4 (decompression only, for compressed Arrow IPC), nlohmann/json
+  (header-only, pinned to packdb's `v3.12.0`), PostgreSQL 16.4 (SASLprep frontend
+  sources), googletest, and BoringSSL on Linux and macOS. Windows uses Schannel
+  for TLS and CNG for SCRAM. System runtime libraries stay dynamic.
 - **nanoarrow, not Arrow C++** — zero deps, PIC, and full Arrow IPC stream support.
 - **Export allowlists** — only `AdbcDriverInit` and `AdbcDriverFireboltInit` are
   exported (`.version`/`.exports` files; `__declspec(dllexport)` on Windows).
@@ -218,11 +219,17 @@ under "Other environments".
 ## Authentication (Firebolt Core)
 
 `firebolt.auth_type` (`src/AuthType.h`) names the method and is never inferred.
-Each method owns its credential keys — `username`/`password` for `password`,
-`firebolt.access_token` for `access_token`, `firebolt.service_account.*` for
-`service_account` (FB2 only) — and a key of another method is an error. A new
-method gets a new `auth_type` value and its own `firebolt.<method>.*` keys; never
-give an existing key a second meaning.
+`password` and `native_scram` both use `username`/`password` for the same user's
+credentials. A raw bearer token uses `firebolt.access_token`; FB2 service
+accounts use `firebolt.service_account.*`. A credential key unsupported by the
+selected method is an error. Never give an existing key a second meaning.
+
+`native_scram` uses `src/native/`: SCRAM-SHA-256 (RFC 5802 / 7677 / 7804) over
+verified HTTPS. `DatabaseInit` authenticates; connections share one token per
+database. The driver verifies the server proof before sending the token and
+refreshes it before expiry. A 401 may be replayed once after a successful login;
+the server must challenge before executing. A transport failure is never
+replayed; an interrupted upload invalidates its token for the next request.
 
 Don't model Core auth on this driver's options or on Firebolt 2.0 SaaS — service
 accounts, `account_name` and control-plane engine resolution belong to FB2 mode only.
@@ -231,8 +238,7 @@ The authoritative spec is packdb's `specs/sdk-authentication.md`: discovery via
 8707 `resource`; token precedence `FIREBOLT_TOKEN` > connection credentials >
 `firebolt token <host>`; transport via `ssl_mode` (default `verify-full`).
 
-The driver implements none of that yet — only auth-disabled engines and a raw
-bearer token. The canonical parameter names
+The driver does not implement that OAuth credential exchange. The canonical parameter names
 (`specs/schemas/connection-parameters.v1.json`) are not adopted yet either; when they
 are, they replace the `firebolt.*` keys outright rather than aliasing them — except
 the auth keys above, which stay.

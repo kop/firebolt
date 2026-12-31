@@ -1,0 +1,282 @@
+# Copyright (c) 2026 ADBC Drivers Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#         http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import concurrent.futures
+import json
+import secrets
+import threading
+import time
+from contextlib import contextmanager
+
+import adbc_driver_manager as adbc
+import pyarrow as pa
+import pytest
+from adbc_driver_manager import dbapi
+from conftest import ADBC_DRIVER_PATH
+from helpers.mock_firebolt_server import MockFireboltServer
+from helpers.scram import b64, fields, proofs, unb64
+
+
+class ScramServer:
+    def __init__(self):
+        self.password = secrets.token_urlsafe(20)
+        self.salt = secrets.token_bytes(24)
+        self.ttl = 30
+        self.exchanges = {}
+        self.logins = 0
+        self.current_token = None
+        self.query_tokens = []
+        self.reject_query = False
+        self.reject_login = False
+        self.bad_proof = False
+        self.no_offer = False
+        self.redirect = False
+        self.close_upload = False
+        self.reject_upload = False
+        self.interrupted_uploads = 0
+        self.uploads = []
+        self.lock = threading.Lock()
+
+    def respond(self, method, path, headers, body):
+        with self.lock:
+            if body is None:
+                if headers.get("Content-Type", "").startswith("multipart/form-data"):
+                    if self.close_upload:
+                        self.close_upload = False
+                        self.interrupted_uploads += 1
+                        return (0, b"", [])
+                    if self.reject_upload:
+                        self.reject_upload = False
+                        self.current_token = None
+                        return (401, b"", [])
+                return None
+            assert method == "POST"
+            assert len(headers.get_all("Authorization", [])) == 1
+            authorization = headers["Authorization"]
+            if path == "/auth/session":
+                assert body == b"" and headers["Content-Length"] == "0"
+                return self.login(authorization)
+            self.query_tokens.append(authorization)
+            if self.reject_query or authorization != f"Bearer {self.current_token}":
+                return (401, b"token rejected", [("WWW-Authenticate", "Bearer")])
+            if headers.get("Content-Type", "").startswith("multipart/form-data"):
+                self.uploads.append(body)
+            return (200, b"", [])
+
+    def login(self, authorization):
+        assert authorization.startswith("SCRAM-SHA-256 ")
+        params = fields(authorization.removeprefix("SCRAM-SHA-256 "))
+        message = unb64(params["data"]).decode()
+        assert self.password not in message
+        if "sid" not in params:
+            self.logins += 1
+            if self.no_offer:
+                return (401, self.password.encode(), [("WWW-Authenticate", "Bearer")])
+            if self.redirect:
+                return (307, b"", [("Location", "/unexpected")])
+            assert message.startswith("n,,n=some=3Dname=2Cother,r=")
+            first = message[3:]
+            nonce = fields(first)["r"]
+            sid = secrets.token_urlsafe(18)
+            challenge = f"r={nonce}-server,s={b64(self.salt)},i=4096"
+            self.exchanges[sid] = (first, challenge)
+            return (
+                401,
+                b"",
+                [
+                    (
+                        "WWW-Authenticate",
+                        f"SCRAM-SHA-256 sid={sid}, data={b64(challenge.encode())}",
+                    )
+                ],
+            )
+        sid = params["sid"]
+        first, challenge = self.exchanges.pop(sid)
+        without_proof, proof = message.split(",p=")
+        assert without_proof == f"c=biws,r={fields(challenge)['r']}"
+        client, server = proofs(
+            self.password, self.salt, 4096, first, challenge, without_proof
+        )
+        if proof != client or self.reject_login:
+            return (401, self.password.encode(), [])
+        if self.bad_proof:
+            server = b64(bytes(32))
+        self.current_token = secrets.token_urlsafe(24)
+        body = json.dumps(
+            {
+                "access_token": self.current_token,
+                "token_type": "Bearer",
+                "expires_in": self.ttl,
+            }
+        ).encode()
+        return (
+            200,
+            body,
+            [
+                (
+                    "Authentication-Info",
+                    f"sid={sid}, data={b64(('v=' + server).encode())}",
+                )
+            ],
+        )
+
+
+@pytest.fixture
+def native_mock():
+    protocol = ScramServer()
+    server = MockFireboltServer(tls=True, respond=protocol.respond, keep_alive=True)
+    server.start()
+    try:
+        yield (
+            protocol,
+            server,
+            {
+                "uri": server.url,
+                "firebolt.auth_type": "native_scram",
+                "username": "some=name,other",
+                "password": protocol.password,
+                "firebolt.ssl_certificate_path": server.tls_cert,
+            },
+        )
+    finally:
+        server.stop()
+
+
+@contextmanager
+def connect(options):
+    with dbapi.connect(
+        driver=ADBC_DRIVER_PATH, db_kwargs=options, autocommit=True
+    ) as connection:
+        yield connection
+
+
+def query(connection):
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT 1")
+        cursor.fetchall()
+
+
+def test_login_and_one_401_replay(native_mock):
+    protocol, server, options = native_mock
+    options["uri"] = (
+        server.url.replace("https://", "firebolt://") + "/example?ssl_mode=verify-full"
+    )
+    with connect(options) as connection:
+        query(connection)
+        assert protocol.logins == 1
+        assert "database=example" in server.last_request.path
+        old_token = protocol.current_token
+        protocol.current_token = None
+        query(connection)
+        assert protocol.logins == 2
+        assert protocol.query_tokens == [f"Bearer {old_token}"] * 2 + [
+            f"Bearer {protocol.current_token}"
+        ]
+
+        protocol.reject_query = True
+        with pytest.raises(adbc.Error):
+            query(connection)
+        assert protocol.logins == 3
+        assert len(protocol.query_tokens) == 5
+
+
+def test_concurrent_connections_share_proactive_refresh(native_mock):
+    protocol, _, options = native_mock
+    protocol.ttl = 1
+    with adbc.AdbcDatabase(driver=ADBC_DRIVER_PATH, **options) as database:
+        assert protocol.logins == 1
+        old_token = protocol.current_token
+        time.sleep(1.05)
+        protocol.ttl = 30
+        barrier = threading.Barrier(4)
+
+        def run_query():
+            with (
+                adbc.AdbcConnection(database) as connection,
+                adbc.AdbcStatement(connection) as statement,
+            ):
+                barrier.wait(timeout=5)
+                statement.set_sql_query("SELECT 1")
+                statement.execute_update()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda _: run_query(), range(4)))
+        assert protocol.logins == 2
+        assert protocol.current_token != old_token
+        assert protocol.query_tokens == [f"Bearer {protocol.current_token}"] * 4
+
+
+def test_failed_relogin_is_reported_without_replay(native_mock):
+    protocol, _, options = native_mock
+    with connect(options) as connection:
+        protocol.current_token = None
+        protocol.reject_login = True
+        with pytest.raises(adbc.Error, match="SCRAM credentials rejected") as error:
+            query(connection)
+        assert protocol.password not in str(error.value)
+        assert protocol.logins == 2
+        assert len(protocol.query_tokens) == 1
+
+
+@pytest.mark.parametrize(
+    "failure", ["bad_proof", "no_offer", "wrong_password", "plaintext", "redirect"]
+)
+def test_login_failures_do_not_emit_secrets(native_mock, failure):
+    protocol, server, options = native_mock
+    if failure == "plaintext":
+        options["uri"] = server.url.replace("https:", "http:")
+    elif failure == "wrong_password":
+        options["password"] = secrets.token_urlsafe(20)
+    else:
+        setattr(protocol, failure, True)
+    with (
+        pytest.raises(adbc.Error, match="native_scram|SCRAM") as error,
+        connect(options),
+    ):
+        pytest.fail("unexpected successful login")
+    assert protocol.password not in str(error.value)
+    assert options["password"] not in str(error.value)
+    if protocol.current_token:
+        assert protocol.current_token not in str(error.value)
+    assert not protocol.query_tokens
+    assert protocol.logins == (0 if failure == "plaintext" else 1)
+    assert all(request.path == "/auth/session" for request in server.captured)
+
+
+def test_interrupted_upload_is_not_replayed_and_invalidates_token(native_mock):
+    protocol, _, options = native_mock
+    with connect(options) as connection, connection.cursor() as cursor:
+        query(connection)  # Prime the connection curl would otherwise replay on.
+        protocol.close_upload = True
+        with pytest.raises(adbc.Error):
+            cursor.adbc_ingest(
+                "test", pa.table({"text": ["x" * (8 * 1024 * 1024)]}), mode="append"
+            )
+        assert protocol.logins == 1
+        assert protocol.interrupted_uploads == 1
+        assert not protocol.uploads
+        query(connection)
+        assert protocol.logins == 2
+
+
+def test_401_upload_replays_the_complete_payload(native_mock):
+    protocol, _, options = native_mock
+    with connect(options) as connection, connection.cursor() as cursor:
+        protocol.reject_upload = True
+        cursor.adbc_ingest(
+            "test", pa.table({"text": ["a distinct Arrow payload"]}), mode="append"
+        )
+        assert protocol.logins == 2
+        assert len(protocol.uploads) == 1
+        assert b"a distinct Arrow payload" in protocol.uploads[0]

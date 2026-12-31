@@ -50,18 +50,32 @@ Set on `AdbcDatabase` before `AdbcDatabaseInit` (`db_kwargs` in Python).
 
 ### Authentication
 
-`firebolt.auth_type` names one method, and each method has its own credential
-keys. The method is never inferred from the credentials you pass: a credential
-key of another method, or a missing one, fails `Init`.
+`firebolt.auth_type` explicitly selects the method. `password` and `native_scram`
+share the same credential keys. A credential key unsupported by the selected
+method, or a missing required credential, fails `Init`.
 
 | `firebolt.auth_type` | Credential keys | Meaning |
 |----------------------|-----------------|---------|
 | `none` (default) | — | Authentication disabled: no `Authorization` header is sent. |
 | `access_token` | `firebolt.access_token` | A bearer token obtained elsewhere, sent as `Authorization: Bearer <token>`. Can be replaced per connection (see [Connection options](#connection-options)). |
-| `password` | `username`, `password` | A Firebolt user's name and password. Not supported yet: `Init` returns `ADBC_STATUS_NOT_IMPLEMENTED`. |
+| `native_scram` | `username`, `password` | Native SCRAM-SHA-256 password proof over verified HTTPS; the password stays on the client. |
+| `password` | `username`, `password` | Reserved for the OAuth credential exchange, which sends the password to the token endpoint. `Init` currently returns `ADBC_STATUS_NOT_IMPLEMENTED`. |
 | `service_account` | `firebolt.service_account.client_id`, `firebolt.service_account.client_secret` | A Firebolt 2.0 SaaS service account; [FB2 only](#fb2-only-options). |
 
-See [docs/authentication.md](docs/authentication.md) for how to get a token.
+For `native_scram`, use `https://host[:port]` (an optional `/` is allowed) or
+`firebolt://host[:port]/[database]` with the default `ssl_mode=verify-full`.
+URI credentials, fragments, and HTTPS paths or query strings are refused.
+Both credential values must be non-empty. Usernames are matched byte for byte;
+non-ASCII passwords are limited to 4,096 bytes and prepared with SASLprep.
+Invalid UTF-8 and passwords rejected by SASLprep fail `Init`.
+
+`Init` logs in and verifies the server proof. Connections from the same database
+share the token. The driver refreshes it before expiry and retries a query or
+upload once after an HTTP 401. A transport failure does not cause a replay. Each
+login round has a 30-second timeout, reduced to `firebolt.timeout_sec` when that
+option is positive and less than 30 seconds.
+
+See [docs/authentication.md](docs/authentication.md) for login examples.
 
 ```python
 dbapi.connect(
@@ -107,10 +121,13 @@ Errors:
 | `firebolt.ssl_certificate_path` or `SSL_CERT_FILE` names a file that is not readable | `ADBC_STATUS_INVALID_ARGUMENT` |
 | `uri` is `https://` and no system CA bundle exists | `ADBC_STATUS_INVALID_STATE` |
 | `uri`, `firebolt.ssl_certificate_path`, `firebolt.auth_type` or a credential key set after `Init` | `ADBC_STATUS_INVALID_STATE`, at once |
-| `firebolt.auth_type` not one of `none`, `password`, `service_account`, `access_token` | `ADBC_STATUS_INVALID_ARGUMENT` |
+| `firebolt.auth_type` not one of `none`, `password`, `native_scram`, `service_account`, `access_token` | `ADBC_STATUS_INVALID_ARGUMENT` |
 | a credential key of another `firebolt.auth_type`, or one the chosen method needs is missing | `ADBC_STATUS_INVALID_ARGUMENT` |
 | `firebolt.auth_type=service_account` without `firebolt.account` | `ADBC_STATUS_INVALID_ARGUMENT` |
 | `firebolt.auth_type=password` | `ADBC_STATUS_NOT_IMPLEMENTED` |
+| `native_scram` with plaintext, an incompatible URI, no TLS support, FB2 options, or invalid credentials encoding | `ADBC_STATUS_INVALID_ARGUMENT` |
+| Native server rejects the login, doesn't offer SCRAM, or returns a non-matching server proof | `ADBC_STATUS_UNAUTHENTICATED` |
+| Native SCRAM login transport or response format failure | `ADBC_STATUS_IO` |
 | `firebolt.timeout_sec` not a non-negative integer | `ADBC_STATUS_INVALID_ARGUMENT` |
 | `firebolt.arrow_compression` not `any`, `none` or a list of `zstd`/`lz4` | `ADBC_STATUS_INVALID_ARGUMENT` |
 | unknown `firebolt.*` key | `ADBC_STATUS_NOT_FOUND` |
@@ -373,7 +390,7 @@ Two nullability rules, both forced by Firebolt:
 
 | Level | Unknown key behaviour |
 |-------|----------------------|
-| Database | `firebolt.*` → `ADBC_STATUS_NOT_FOUND`; other unsupported keys → `ADBC_STATUS_NOT_IMPLEMENTED`. `username` and `password` are the credentials of `firebolt.auth_type=password`. |
+| Database | `firebolt.*` → `ADBC_STATUS_NOT_FOUND`; other unsupported keys → `ADBC_STATUS_NOT_IMPLEMENTED`. `username` and `password` are used by `password` and `native_scram`. |
 | Connection | `ADBC_STATUS_NOT_IMPLEMENTED`; use `firebolt.session.<name>` for server session parameters. |
 | Statement | `ADBC_STATUS_NOT_IMPLEMENTED`. |
 
@@ -406,7 +423,7 @@ today's names are stable and which are already superseded.
 | `firebolt.timeout_sec` | `query_timeout` | Rename; for a query it bounds each wait for the server, not the whole request. |
 | `firebolt.auth_type` | *(none)* | Kept. The spec has no method selector: it maps `username` / `password` to OAuth `client_id` / `client_secret` for every login. Naming the method lets one be added without changing what an existing configuration means. |
 | `firebolt.access_token` | *(none)* | Kept. The spec takes a raw JWT only from the `FIREBOLT_TOKEN` environment variable; an ADBC application needs one per connection. |
-| `username` / `password` | `username` / `password` | Same names, under `firebolt.auth_type=password`. The `client_credentials` grant behind them is not implemented yet. |
+| `username` / `password` | `username` / `password` | Used by `native_scram`. The OAuth exchange reserved under `password` is not implemented yet. |
 | — | `engine` | Engine selector, sent per request. Not implemented yet. |
 | — | `authorization_server` | Which discovered authorization server to use. Not implemented yet. |
 | `firebolt.ssl_certificate_path` | `ssl_certificate_path` | Rename only. |
