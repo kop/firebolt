@@ -42,4 +42,7 @@ std::vector<std::string> parseRemoveParameters(CURL * handle);
 // final response.
 bool shouldResetSession(CURL * handle);
 
+// True when a final WWW-Authenticate header offers the Bearer scheme.
+bool hasBearerChallenge(CURL * handle);
+
 } // namespace firebolt::adbc

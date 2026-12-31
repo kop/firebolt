@@ -197,15 +197,17 @@ StartedResponse HttpClient::sendAndAwaitResponseStart(std::initializer_list<cons
         if (resp.transfer.ok() && !resp.isSuccess())
             resp.transfer = readToEnd(*started.body, resp.error_message);
 
-        if (native_session && resp.transfer.ok() && resp.http_code == 401 && attempt == 0)
+        const bool bearer_rejected = native_session && resp.http_code == 401 && hasBearerChallenge(handles->easy);
+        if (bearer_rejected && resp.transfer.ok() && attempt == 0)
         {
-            // A native server challenges only before executing the request.
+            // A Bearer challenge rejects the native session before execution.
+            // A data-source Basic challenge can arrive after a statement ran.
             started.body.reset();
             if (auto status = native_session->refreshRejectedToken(token, fb_conn.db->timeout_sec); !status.ok())
                 return failedRequest(std::move(status));
             continue;
         }
-        if (native_session && (resp.http_code == 401 || (upload && !resp.transfer.ok())))
+        if (native_session && (bearer_rejected || (upload && !resp.transfer.ok())))
             native_session->discardToken(token);
 
         // FB2 SaaS (Legacy) mode hook: one re-authentication and retry on 401.

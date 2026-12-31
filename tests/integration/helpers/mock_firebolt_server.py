@@ -146,6 +146,8 @@ class MockFireboltServer:
                         self.send_response(early[0])
                         self.send_header("Content-Length", "0")
                         self.send_header("Connection", "close")
+                        for name, value in early[2]:
+                            self.send_header(name, value)
                         self.end_headers()
                     return
                 body = self._read_body()

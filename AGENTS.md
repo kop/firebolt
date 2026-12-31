@@ -227,9 +227,10 @@ selected method is an error. Never give an existing key a second meaning.
 `native_scram` uses `src/native/`: SCRAM-SHA-256 (RFC 5802 / 7677 / 7804) over
 verified HTTPS. `DatabaseInit` authenticates; connections share one token per
 database. The driver verifies the server proof before sending the token and
-refreshes it before expiry. A 401 may be replayed once after a successful login;
-the server must challenge before executing. A transport failure is never
-replayed; native requests use fresh sockets because libcurl can automatically
+refreshes it before expiry. A 401 with a `WWW-Authenticate: Bearer` challenge may
+be replayed once after a successful login; the server must issue that challenge
+before executing. A transport failure is never replayed; native requests use
+fresh sockets because libcurl can automatically
 retry an ambiguous failure on a reused socket. An interrupted upload invalidates
 its token for the next request.
 

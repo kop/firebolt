@@ -145,8 +145,8 @@ private:
     // it.  Every request takes the handle here.
     CURL * takeHandle();
     // Sends the request configured on the easy handle, with `extra_headers`, and
-    // waits for its response to start. Native SCRAM and FB2 can refresh and
-    // retry once on a 401. An interrupted upload invalidates its native token.
+    // awaits response headers. Native SCRAM retries once on a Bearer 401; FB2
+    // retries on a 401. An interrupted upload invalidates its native token.
     StartedResponse
     sendAndAwaitResponseStart(std::initializer_list<const char *> extra_headers, long idle_timeout_sec, bool upload = false);
     void parseResponseHeaders(HttpResponse & resp) const;

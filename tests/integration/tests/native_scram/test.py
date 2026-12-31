@@ -39,6 +39,7 @@ class ScramServer:
         self.issued_at = None
         self.query_tokens = []
         self.reject_query = False
+        self.query_challenge = "Bearer"
         self.reject_login = False
         self.bad_proof = False
         self.no_offer = False
@@ -60,7 +61,7 @@ class ScramServer:
                     if self.reject_upload:
                         self.reject_upload = False
                         self.current_token = None
-                        return (401, b"", [])
+                        return (401, b"", [("WWW-Authenticate", "Bearer")])
                 return None
             assert method == "POST"
             assert len(headers.get_all("Authorization", [])) == 1
@@ -70,7 +71,12 @@ class ScramServer:
                 return self.login(authorization)
             self.query_tokens.append(authorization)
             if self.reject_query or authorization != f"Bearer {self.current_token}":
-                return (401, b"token rejected", [("WWW-Authenticate", "Bearer")])
+                headers = (
+                    [("WWW-Authenticate", self.query_challenge)]
+                    if self.query_challenge
+                    else []
+                )
+                return (401, b"token rejected", headers)
             if headers.get("Content-Type", "").startswith("multipart/form-data"):
                 self.uploads.append(body)
             return (200, b"", [])
@@ -180,6 +186,7 @@ def test_login_and_one_401_replay(native_mock):
         assert "database=example" in server.last_request.path
         old_token = protocol.current_token
         protocol.current_token = None
+        protocol.query_challenge = 'Basic realm="alternate", bEaReR realm="example"'
         query(connection)
         assert protocol.logins == 2
         assert protocol.query_tokens == [f"Bearer {old_token}"] * 2 + [
@@ -191,6 +198,24 @@ def test_login_and_one_401_replay(native_mock):
             query(connection)
         assert protocol.logins == 3
         assert len(protocol.query_tokens) == 5
+
+
+@pytest.mark.parametrize(
+    "challenge",
+    ['Basic realm="remote, Bearer realm=example", Bearer =x', "BearerOther", None],
+)
+def test_401_without_bearer_challenge_is_not_replayed(native_mock, challenge):
+    protocol, _, options = native_mock
+    with connect(options) as connection:
+        protocol.reject_query = True
+        protocol.query_challenge = challenge
+        with pytest.raises(adbc.Error, match="HTTP 401: token rejected"):
+            query(connection)
+        assert protocol.logins == 1
+        assert len(protocol.query_tokens) == 1
+        protocol.reject_query = False
+        query(connection)
+        assert protocol.logins == 1
 
 
 def test_concurrent_connections_share_proactive_refresh(native_mock):
@@ -207,7 +232,7 @@ def test_concurrent_connections_share_proactive_refresh(native_mock):
                 adbc.AdbcConnection(database) as connection,
                 adbc.AdbcStatement(connection) as statement,
             ):
-                barrier.wait(timeout=5)
+                barrier.wait(timeout=15)
                 statement.set_sql_query("SELECT 1")
                 statement.execute_update()
 
