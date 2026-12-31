@@ -76,8 +76,8 @@ namespace
         auto * updated = curl_slist_append(headers.get(), header);
         if (!updated)
             return false;
-        headers.release();
-        headers.reset(updated);
+        if (!headers)
+            headers.reset(updated); // curl appends in place when the list already exists.
         return true;
     }
 
@@ -199,7 +199,8 @@ StartedResponse HttpClient::sendAndAwaitResponseStart(std::initializer_list<cons
         StartedResponse started;
         HttpResponse & resp = started.response;
         started.body = std::make_unique<ReadBufferFromHttpResponse>(handles, headers.get(), idle_timeout_sec);
-        headers.release(); // The response stream owns the header list now.
+        // NOLINTNEXTLINE(bugprone-unused-return-value): the response stream owns the header list now.
+        headers.release();
         resp.transfer = started.body->receiveMoreBody();
         curl_easy_getinfo(handles->easy, CURLINFO_RESPONSE_CODE, &resp.http_code);
         if (resp.transfer.ok() && !resp.isSuccess())

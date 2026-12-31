@@ -23,6 +23,7 @@ namespace
 
 constexpr std::string_view kNonce = "rOprNGfwEbeRWgbNEkqO";
 constexpr std::string_view kServerFirst = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096";
+// The published example has a lowercase 'b'; recomputing the proof gives 'B'.
 constexpr std::string_view kServerFinal = "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=";
 
 class NativeScramTest : public testing::Test

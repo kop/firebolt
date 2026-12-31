@@ -25,10 +25,10 @@ namespace
 {
     size_t collectBody(char * data, size_t size, size_t count, void * userdata)
     {
-        constexpr size_t MAX_LOGIN_BODY = 32 * 1024;
+        constexpr size_t max_login_body = 32 * 1024;
         auto & body = *static_cast<std::string *>(userdata);
         const size_t bytes = size * count;
-        if (bytes > MAX_LOGIN_BODY - body.size())
+        if (bytes > max_login_body - body.size())
             return 0;
         try
         {

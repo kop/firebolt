@@ -17,9 +17,10 @@
 #include <limits>
 #include <memory>
 
+#include <windows.h> // Must precede the Windows SDK crypto headers.
+
 #include <bcrypt.h>
 #include <wincrypt.h>
-#include <windows.h>
 
 namespace firebolt::adbc::native
 {

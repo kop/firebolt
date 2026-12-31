@@ -206,7 +206,8 @@ def test_rejected_token_after_restart(options):
     if not restart:
         pytest.skip("set FIREBOLT_NATIVE_RESTART to the restart executable")
     previous = control_token(options)
-    started = time.monotonic()  # Before the driver's login, making the check conservative.
+    # Start the clock before the driver's login to make the check conservative.
+    started = time.monotonic()
     with connect(options) as connection:
         assert scalar(connection, "SELECT 1") == 1
         subprocess.run([restart], check=True, timeout=60)
@@ -219,7 +220,9 @@ def test_rejected_token_after_restart(options):
             allow_redirects=False,
         )
         assert response.status_code == 401
-        assert time.monotonic() - started < 4.5, "restart must finish before proactive refresh"
+        assert time.monotonic() - started < 4.5, (
+            "restart must finish before proactive refresh"
+        )
         assert scalar(connection, "SELECT 1") == 1
 
 

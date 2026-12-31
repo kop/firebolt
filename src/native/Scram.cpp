@@ -50,6 +50,11 @@ namespace
         return byte >= 33 && byte <= 126 && byte != ',';
     }
 
+    bool isAttributeName(unsigned char byte)
+    {
+        return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
+    }
+
     std::string escapeName(std::string_view username)
     {
         std::string escaped;
@@ -76,8 +81,7 @@ namespace
             if (field.size() < 3 || field[1] != '=')
                 return false;
             const auto name = static_cast<unsigned char>(field[0]);
-            if (!((name >= 'a' && name <= 'z') || (name >= 'A' && name <= 'Z')) || !attributes[name].empty()
-                || field.find('\0') != std::string_view::npos)
+            if (!isAttributeName(name) || !attributes[name].empty() || field.find('\0') != std::string_view::npos)
                 return false;
             attributes[name] = field.substr(2);
             if (comma == std::string_view::npos)
@@ -168,8 +172,8 @@ Status ScramExchange::answer(std::string_view server_first, std::string_view pre
         return malformedChallenge();
 
     const std::string without_proof = "c=biws,r=" + std::string(nonce);
-    constexpr size_t PROOF_SUFFIX_SIZE = 3 + 44; // ",p=" plus Base64 of a SHA-256 digest.
-    if (without_proof.size() + PROOF_SUFFIX_SIZE > MAX_CLIENT_MESSAGE)
+    constexpr size_t proof_suffix_size = 3 + 44; // ",p=" plus Base64 of a SHA-256 digest.
+    if (without_proof.size() + proof_suffix_size > MAX_CLIENT_MESSAGE)
         return malformedChallenge();
     const std::string transcript = first_message.substr(GS2_HEADER.size()) + ',' + std::string(server_first) + ',' + without_proof;
     Sha256Digest salted_password{}, client_key{}, stored_key{}, client_signature{}, server_key{};
