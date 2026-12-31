@@ -33,3 +33,7 @@
 [submodule "submodule/lz4"]
 	path = submodule/lz4
 	url = https://github.com/lz4/lz4.git
+[submodule "submodule/postgres"]
+	path = submodule/postgres
+	url = https://github.com/postgres/postgres.git
+	shallow = true

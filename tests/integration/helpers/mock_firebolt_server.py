@@ -105,9 +105,14 @@ class MockFireboltServer:
     next incoming request.  When the queue is empty the server returns 200 OK
     with empty body so the test can drive prologue / cleanup queries without
     micromanaging every request.
+
+    A `respond(method, path, headers, body)` callback can supply a response as
+    a (status, body, headers) tuple. It is first called with body=None, before
+    reading the request body. An early response closes the connection; status
+    zero closes it without sending HTTP headers. Return None to continue.
     """
 
-    def __init__(self, tls: bool = False):
+    def __init__(self, tls: bool = False, *, respond=None, keep_alive: bool = False):
         self.tls = tls
         # With tls=True: a self-signed certificate for 127.0.0.1 / localhost,
         # generated for this server alone and deleted by stop(), so no key is ever
@@ -121,6 +126,8 @@ class MockFireboltServer:
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1" if keep_alive else "HTTP/1.0"
+
             def log_message(self, format, *args):  # silence default stderr logging
                 pass
 
@@ -129,21 +136,38 @@ class MockFireboltServer:
                 return self.rfile.read(length) if length > 0 else b""
 
             def _serve(self):
+                # A test may answer at the headers to model an upload rejected
+                # before the peer reads the body.
+                if respond and (
+                    early := respond(self.command, self.path, self.headers, None)
+                ):
+                    self.close_connection = True
+                    if early[0]:
+                        self.send_response(early[0])
+                        self.send_header("Content-Length", "0")
+                        self.send_header("Connection", "close")
+                        for name, value in early[2]:
+                            self.send_header(name, value)
+                        self.end_headers()
+                    return
                 body = self._read_body()
+                request = CapturedRequest(
+                    method=self.command,
+                    path=self.path,
+                    headers={k: v for k, v in self.headers.items()},
+                    body=body,
+                )
                 with outer._lock:
-                    outer._captured.append(
-                        CapturedRequest(
-                            method=self.command,
-                            path=self.path,
-                            headers={k: v for k, v in self.headers.items()},
-                            body=body,
-                        )
-                    )
+                    outer._captured.append(request)
                     response = (
                         outer._queued.popleft()
                         if outer._queued
                         else _QueuedResponse(200, b"", [])
                     )
+                if respond and (
+                    answer := respond(self.command, self.path, self.headers, body)
+                ):
+                    response = _QueuedResponse(*answer)
                 if response.chunks is not None:
                     self._send_chunked(response)
                     return

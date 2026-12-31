@@ -27,11 +27,13 @@
 #include "TlsConfig.h"
 #include "adbc.h"
 #include "fb2/Fb2LegacyMode.h"
+#include "native/HttpLogin.h"
 
 #include <nanoarrow/nanoarrow.hpp>
 #include <nanoarrow/nanoarrow_ipc.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -40,6 +42,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -373,10 +376,13 @@ static AdbcStatusCode DatabaseSetOption(AdbcDatabase * db, const char * key, con
         return SetError(error, ADBC_STATUS_INVALID_ARGUMENT, "Option key is null");
     const std::string k(key);
     const std::string v(value ? value : "");
-    // DatabaseInit validates the endpoint and picks the CA bundle from these two.
-    // A change after it would bypass both — an http:// database switched to
-    // https:// would have no CA bundle at all — so refuse rather than half-apply.
-    if (fdb->initialized && (k == "uri" || k == "firebolt.ssl_certificate_path"))
+    // DatabaseInit validates the endpoint and picks the CA bundle from the first
+    // two, and checks the auth method against its credentials.  A change after it
+    // would bypass that — an http:// database switched to https:// would have no
+    // CA bundle at all — so refuse rather than half-apply.
+    if (fdb->initialized
+        && (k == ADBC_OPTION_URI || k == "firebolt.ssl_certificate_path" || k == "firebolt.auth_type" || k == ADBC_OPTION_USERNAME
+            || k == ADBC_OPTION_PASSWORD || k == "firebolt.access_token"))
         return SetError(
             error,
             ADBC_STATUS_INVALID_STATE,
@@ -391,9 +397,25 @@ static AdbcStatusCode DatabaseSetOption(AdbcDatabase * db, const char * key, con
         Status status = fdb->fb2->setOption(k, v);
         return status.ok() ? ADBC_STATUS_OK : RejectOption(fdb, error, status.code, status.message);
     }
-    if (k == "uri")
+    if (k == ADBC_OPTION_URI)
         fdb->url = v;
-    else if (k == "firebolt.token")
+    else if (k == "firebolt.auth_type")
+    {
+        std::optional<AuthType> auth_type = parseAuthType(v);
+        if (!auth_type)
+            return RejectOption(
+                fdb,
+                error,
+                ADBC_STATUS_INVALID_ARGUMENT,
+                "Option 'firebolt.auth_type' must be one of none, password, native_scram, service_account or access_token; got '" + v
+                    + "'");
+        fdb->auth_type = *auth_type;
+    }
+    else if (k == ADBC_OPTION_USERNAME)
+        fdb->username = v;
+    else if (k == ADBC_OPTION_PASSWORD)
+        fdb->password = v;
+    else if (k == "firebolt.access_token")
         fdb->token = v;
     else if (k == "firebolt.database")
         fdb->database = v;
@@ -455,6 +477,49 @@ static AdbcStatusCode DatabaseSetOption(AdbcDatabase * db, const char * key, con
     return ADBC_STATUS_OK;
 }
 
+// Password methods share username/password; the method is never inferred from
+// the credentials. FB2 checks its own service-account keys.
+static Status ValidateAuthOptions(const FireboltDatabase & fdb)
+{
+    struct Credential
+    {
+        std::string_view key;
+        bool required;
+        std::string_view methods;
+        const std::string & value;
+    };
+    const bool uses_password = fdb.auth_type == AuthType::Password || fdb.auth_type == AuthType::NativeScram;
+    const std::array<Credential, 3> credentials = {{
+        {ADBC_OPTION_USERNAME, uses_password, "password or native_scram", fdb.username},
+        {ADBC_OPTION_PASSWORD, uses_password, "password or native_scram", fdb.password},
+        {"firebolt.access_token", fdb.auth_type == AuthType::AccessToken, "access_token", fdb.token},
+    }};
+    for (const Credential & credential : credentials)
+    {
+        if (credential.value.empty())
+        {
+            if (credential.required)
+                return {
+                    ADBC_STATUS_INVALID_ARGUMENT,
+                    "firebolt.auth_type=" + std::string(authTypeName(fdb.auth_type)) + " needs option '" + std::string(credential.key)
+                        + "'"};
+        }
+        else if (!credential.required)
+        {
+            return {
+                ADBC_STATUS_INVALID_ARGUMENT,
+                "Option '" + std::string(credential.key) + "' needs firebolt.auth_type=" + std::string(credential.methods)
+                    + "; firebolt.auth_type is " + std::string(authTypeName(fdb.auth_type))};
+        }
+    }
+    if (fdb.auth_type == AuthType::ServiceAccount && !(fdb.fb2 && fdb.fb2->requested()))
+        return {
+            ADBC_STATUS_INVALID_ARGUMENT,
+            "firebolt.auth_type=service_account is for Firebolt 2.0 SaaS: set firebolt.account, firebolt.engine and the "
+            "firebolt.service_account.* credentials"};
+    return {};
+}
+
 // FB2 SaaS (Legacy) mode hook: DatabaseInit for a database with FB2 options.
 // Every FB2 host is https-only, so TLS and a CA bundle are prerequisites; the
 // mode then validates its options, authenticates and resolves the engine URL.
@@ -469,7 +534,7 @@ static AdbcStatusCode InitFb2LegacyMode(FireboltDatabase * fdb, AdbcError * erro
     fdb->ca_bundle_path = ca.path;
 
     initCurl();
-    fb2::InitInputs inputs{fdb->url, fdb->token, fdb->database, fdb->ca_bundle_path, fdb->timeout_sec};
+    fb2::InitInputs inputs{fdb->auth_type, fdb->url, fdb->token, fdb->database, fdb->ca_bundle_path, fdb->timeout_sec};
     std::string endpoint;
     Status status = fdb->fb2->init(inputs, endpoint);
     if (!status.ok())
@@ -479,7 +544,54 @@ static AdbcStatusCode InitFb2LegacyMode(FireboltDatabase * fdb, AdbcError * erro
     return ADBC_STATUS_OK;
 }
 
+static Status InitNativeScram(FireboltDatabase & database)
+{
+    auto parsed = parseFireboltUri(database.url);
+    if (std::holds_alternative<Status>(parsed))
+        return {ADBC_STATUS_INVALID_ARGUMENT, "Invalid firebolt:// URI for native_scram; use verified TLS"};
+    auto * uri = std::get_if<FireboltUri>(&parsed);
+    const std::string & endpoint = uri ? uri->endpoint : database.url;
+    const auto source = parseUrl(database.url);
+    if (!source || source->has_userinfo || source->has_fragment || (!uri && (source->path != "/" || source->query))
+        || !hasSchemePrefix(endpoint, "https://"))
+        return {
+            ADBC_STATUS_INVALID_ARGUMENT,
+            "native_scram requires an HTTPS origin or a firebolt:// URI with ssl_mode=verify-full, without URI credentials"};
+    if (!curlSupportsTls() || !native::cryptoAvailable())
+        return {ADBC_STATUS_INVALID_ARGUMENT, "native_scram requires a driver built with TLS support"};
+
+    auto ca = resolveCaBundle(database.ssl_certificate_path);
+    if (!ca.status.ok())
+        return std::move(ca.status);
+    std::string prepared_password;
+    if (auto status = native::preparePassword(database.password, prepared_password); !status.ok())
+        return status;
+
+    initCurl();
+    std::string login_url = endpoint;
+    if (login_url.ends_with('/'))
+        login_url.pop_back();
+    login_url += "/auth/session";
+    auto session = std::make_shared<native::Session>(
+        database.username, std::move(prepared_password), native::makeLoginTransport(std::move(login_url), ca.path));
+    std::string token;
+    if (auto status = session->bearerToken(token, database.timeout_sec); !status.ok())
+        return status;
+
+    database.native_session = std::move(session);
+    database.ca_bundle_path = std::move(ca.path);
+    if (uri)
+    {
+        database.url = std::move(uri->endpoint);
+        if (database.database.empty())
+            database.database = std::move(uri->database);
+    }
+    database.initialized = true;
+    return {};
+}
+
 static AdbcStatusCode DatabaseInit(AdbcDatabase * db, AdbcError * error)
+try
 {
     if (!db || !db->private_data)
         return SetError(error, ADBC_STATUS_INVALID_STATE, "Database not initialized");
@@ -489,12 +601,28 @@ static AdbcStatusCode DatabaseInit(AdbcDatabase * db, AdbcError * error)
     if (!fdb->option_error.ok())
         return SetError(error, fdb->option_error.code, fdb->option_error.message);
 
+    if (Status status = ValidateAuthOptions(*fdb); !status.ok())
+        return SetError(error, status.code, status.message);
+
     // FB2 SaaS (Legacy) mode hook: the mode resolves the endpoint itself.
     if (fdb->fb2 && fdb->fb2->requested())
         return InitFb2LegacyMode(fdb, error);
 
+    // Checked and named, but the client_credentials grant it needs is not built yet.
+    if (fdb->auth_type == AuthType::Password)
+        return SetError(
+            error,
+            ADBC_STATUS_NOT_IMPLEMENTED,
+            "firebolt.auth_type=password is not supported yet; pass a bearer token with firebolt.auth_type=access_token instead");
+
     if (fdb->url.empty())
         return SetError(error, ADBC_STATUS_INVALID_ARGUMENT, "Database 'uri' option is required");
+
+    if (fdb->auth_type == AuthType::NativeScram)
+    {
+        const Status status = InitNativeScram(*fdb);
+        return status.ok() ? ADBC_STATUS_OK : SetError(error, status.code, status.message);
+    }
 
     // firebolt:// is the driver's own scheme (the one a driver manager maps to
     // this driver); it resolves to the HTTP endpoint every request goes to.  The
@@ -530,15 +658,19 @@ static AdbcStatusCode DatabaseInit(AdbcDatabase * db, AdbcError * error)
     // Pick the CA bundle now: the build disables curl's baked-in path, which
     // names the builder image's layout rather than this host's.  A configured
     // bundle is checked even for http://, so a typo is caught either way.
+    std::string ca_bundle_path;
     if (is_https || !fdb->ssl_certificate_path.empty())
     {
         CaBundleResult ca = resolveCaBundle(fdb->ssl_certificate_path);
         if (!ca.status.ok())
             return SetError(error, ca.status.code, ca.status.message);
-        fdb->ca_bundle_path = ca.path;
+        ca_bundle_path = std::move(ca.path);
     }
 
+    initCurl();
+
     // Written last: a failed Init must leave the options as the caller set them.
+    fdb->ca_bundle_path = std::move(ca_bundle_path);
     if (from_firebolt_uri)
     {
         fdb->url = std::move(uri->endpoint);
@@ -546,9 +678,12 @@ static AdbcStatusCode DatabaseInit(AdbcDatabase * db, AdbcError * error)
             fdb->database = std::move(uri->database);
     }
 
-    initCurl();
     fdb->initialized = true;
     return ADBC_STATUS_OK;
+}
+catch (...)
+{
+    return SetError(error, ADBC_STATUS_INTERNAL, "Could not initialize Firebolt database");
 }
 
 static AdbcStatusCode DatabaseRelease(AdbcDatabase * db, AdbcError * /*error*/)
@@ -577,6 +712,15 @@ static AdbcStatusCode ConnectionNew(AdbcConnection * conn, AdbcError * error)
     {
         return SetError(error, ADBC_STATUS_INTERNAL, ex.what());
     }
+}
+
+// A per-connection token replaces the database's own, so it is only meaningful
+// when the database authenticates with one.
+static std::string AccessTokenNeedsAccessTokenDatabase(const FireboltDatabase & fdb)
+{
+    return "Connection option 'firebolt.access_token' needs a database with firebolt.auth_type=access_token; its "
+           "firebolt.auth_type is "
+        + std::string(authTypeName(fdb.auth_type));
 }
 
 static AdbcStatusCode ConnectionSetOption(AdbcConnection * conn, const char * key, const char * value, AdbcError * error)
@@ -618,8 +762,10 @@ static AdbcStatusCode ConnectionSetOption(AdbcConnection * conn, const char * ke
             fc->autocommit = want_autocommit;
             return ADBC_STATUS_OK;
         }
-        if (k == "firebolt.token")
+        if (k == "firebolt.access_token")
         {
+            if (fc->db && fc->db->auth_type != AuthType::AccessToken)
+                return SetError(error, ADBC_STATUS_INVALID_ARGUMENT, AccessTokenNeedsAccessTokenDatabase(*fc->db));
             // Update the bearer token used in the Authorization header.  Stored
             // per-connection (NOT on the shared FireboltDatabase) so two
             // connections sharing the same AdbcDatabase keep independent
@@ -655,15 +801,17 @@ static AdbcStatusCode ConnectionInit(AdbcConnection * conn, AdbcDatabase * db, A
     auto * fdb = static_cast<FireboltDatabase *>(db->private_data);
     if (!fdb->initialized)
         return SetError(error, ADBC_STATUS_INVALID_STATE, "Database not initialized");
+    if (!fc->token.empty() && fdb->auth_type != AuthType::AccessToken)
+        return SetError(error, ADBC_STATUS_INVALID_ARGUMENT, AccessTokenNeedsAccessTokenDatabase(*fdb));
     try
     {
         fc->db = fdb;
         // Initialise the per-connection token from the database default,
         // unless the caller already set a per-connection token via
-        // ConnectionSetOption("firebolt.token") between New and Init —
+        // ConnectionSetOption("firebolt.access_token") between New and Init —
         // ADBC permits options to be applied before Init, and silently
         // dropping that token would fall back to the database identity.
-        // Subsequent ConnectionSetOption("firebolt.token") on this
+        // Subsequent ConnectionSetOption("firebolt.access_token") on this
         // connection only mutates fc->token, never fdb->token.
         if (fc->token.empty())
             fc->token = fdb->token;
@@ -671,6 +819,7 @@ static AdbcStatusCode ConnectionInit(AdbcConnection * conn, AdbcDatabase * db, A
         // FB2 SaaS (Legacy) mode hook: connections share the database's mode.
         if (fdb->fb2 && fdb->fb2->requested())
             fc->fb2 = fdb->fb2;
+        fc->native_session = fdb->native_session;
         // HttpClient borrows a reference to this FireboltConnection and
         // reads token / url / database / timeout live on every request.
         // No need to seed or replay anything — the connection is the

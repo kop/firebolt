@@ -28,6 +28,7 @@ license_files=(
   "submodule/json/LICENSE.MIT"
   "submodule/zstd/LICENSE"
   "submodule/lz4/lib/LICENSE"
+  "submodule/postgres/COPYRIGHT"
 )
 
 for license_file in "${license_files[@]}"; do
@@ -63,3 +64,4 @@ append_component "curl" "submodule/curl/COPYING"
 append_component "nlohmann/json" "submodule/json/LICENSE.MIT"
 append_component "Zstandard (zstd)" "submodule/zstd/LICENSE"
 append_component "LZ4 library" "submodule/lz4/lib/LICENSE"
+append_component "PostgreSQL SASLprep" "submodule/postgres/COPYRIGHT"

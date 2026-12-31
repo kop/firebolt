@@ -29,7 +29,7 @@ installed on the server.
 | | |
 |---|---|
 | **Connections** | `http://` and `https://` (always certificate-verified) |
-| **Authentication** | **Firebolt SaaS:** supported for engines v5 and later only, with a service account ([docs/fb2-saas.md](docs/fb2-saas.md)). **Firebolt Core:** authentication disabled, or a bearer token you already have ([docs/authentication.md](docs/authentication.md)). |
+| **Authentication** | **Firebolt SaaS:** supported for engines v5 and later only, with a service account ([docs/fb2-saas.md](docs/fb2-saas.md)). **Firebolt Core:** authentication disabled, a bearer token you already have, or [native SCRAM password login](docs/authentication.md#native-scram-password-login) over verified HTTPS. |
 | **Platforms** | Linux x86_64/aarch64 (glibc 2.28+), macOS arm64, Windows x86_64 |
 | **ADBC** | The ADBC 1.0.0 API (see [Feature & Type Support](#feature--type-support)) |
 
@@ -89,8 +89,9 @@ import adbc_driver_manager.dbapi as dbapi
 with dbapi.connect(
     driver="firebolt",
     db_kwargs={
-        "username": os.environ["FIREBOLT_CLIENT_ID"],  # service account ID
-        "password": os.environ["FIREBOLT_CLIENT_SECRET"],  # service account secret
+        "firebolt.auth_type": "service_account",
+        "firebolt.service_account.client_id": os.environ["FIREBOLT_CLIENT_ID"],
+        "firebolt.service_account.client_secret": os.environ["FIREBOLT_CLIENT_SECRET"],
         "firebolt.account": "my_account",
         "firebolt.engine": "my_engine",
         "firebolt.database": "my_db",
@@ -201,7 +202,7 @@ Set these in `db_kwargs`:
 |-----|---------|
 | `uri` | **Required.** The engine endpoint, e.g. `http://localhost:3473`, or `firebolt://host[:port]/[database]`, which uses TLS unless you add `?ssl_mode=disable` ([details](OPTIONS.md#firebolt-uris)) |
 | `firebolt.database` | Database to use |
-| `firebolt.token` | Bearer token; omit when authentication is disabled |
+| `firebolt.auth_type` | `none` (default) for an engine with authentication disabled; `access_token` for a bearer token; `native_scram` for native password login ([details](OPTIONS.md#authentication)) |
 | `firebolt.timeout_sec` | How long to wait for the server, in seconds; `0` (default) means no limit ([details](OPTIONS.md)) |
 | `firebolt.ssl_certificate_path` | PEM CA bundle for `https://`, if not the system one |
 | `firebolt.arrow_compression` | `any` (default) lets the server send compressed results; `none` turns that off; `zstd` or `lz4` allows just that codec ([details](OPTIONS.md)) |

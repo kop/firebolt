@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 
+#include <curl/curl.h>
+
 namespace firebolt::adbc
 {
 
@@ -61,5 +63,11 @@ CaBundleResult resolveCaBundle(const std::string & configured_path, const EnvLoo
 
 // The real environment and filesystem.
 CaBundleResult resolveCaBundle(const std::string & configured_path);
+
+// libcurl verifies the peer and host by default. Set only the trust source.
+inline CURLcode applyTlsOptions(CURL * handle, const std::string & ca_bundle_path)
+{
+    return ca_bundle_path.empty() ? CURLE_OK : curl_easy_setopt(handle, CURLOPT_CAINFO, ca_bundle_path.c_str());
+}
 
 } // namespace firebolt::adbc

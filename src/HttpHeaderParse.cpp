@@ -47,6 +47,43 @@ namespace
         }
     }
 
+    bool offersBearer(std::string_view value)
+    {
+        const auto start = value.find_first_not_of(" \t");
+        if (start == std::string_view::npos)
+            return false;
+        value.remove_prefix(start);
+        const auto word = value.substr(0, value.find_first_of(" \t="));
+        constexpr std::string_view bearer = "Bearer";
+        if (word.size() != bearer.size() || !curl_strnequal(word.data(), bearer.data(), bearer.size()))
+            return false;
+        const auto after_word = value.find_first_not_of(" \t", word.size());
+        // An auth-param named Bearer is not a challenge.
+        return after_word == std::string_view::npos || value[after_word] != '=';
+    }
+
+    bool isBearerChallengeHeader(std::string_view value)
+    {
+        // A field can carry multiple challenges. Commas in quoted strings are
+        // data, and a comma followed by name=value continues the current challenge.
+        bool quoted = false;
+        size_t field_start = 0;
+        for (size_t index = 0; index < value.size(); ++index)
+        {
+            if (quoted && value[index] == '\\')
+                ++index;
+            else if (value[index] == '"')
+                quoted = !quoted;
+            else if (!quoted && value[index] == ',')
+            {
+                if (offersBearer(value.substr(field_start, index - field_start)))
+                    return true;
+                field_start = index + 1;
+            }
+        }
+        return !quoted && offersBearer(value.substr(field_start));
+    }
+
 } // namespace
 
 std::unordered_map<std::string, std::string> parseUpdateParameters(CURL * handle)
@@ -91,6 +128,13 @@ bool shouldResetSession(CURL * handle)
 {
     struct curl_header * h = nullptr;
     return curl_easy_header(handle, "Firebolt-Reset-Session", 0, CURLH_HEADER, -1, &h) == CURLHE_OK;
+}
+
+bool hasBearerChallenge(CURL * handle)
+{
+    bool found = false;
+    forEachHeaderValue(handle, "WWW-Authenticate", [&found](std::string_view value) { found = found || isBearerChallengeHeader(value); });
+    return found;
 }
 
 } // namespace firebolt::adbc

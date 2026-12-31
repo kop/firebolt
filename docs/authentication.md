@@ -16,10 +16,9 @@ limitations under the License.
 
 # Authentication
 
-Short version: this driver can talk to an engine with authentication **disabled**
-over plaintext HTTP, and it can send a bearer token you obtained elsewhere. It
-does not yet implement Firebolt's discovery-based authentication, so it cannot
-obtain a token itself. The gaps are listed at the bottom.
+The driver supports native SCRAM password login over verified HTTPS, an existing
+bearer token, or a connection to an engine with authentication disabled.
+Discovery-based OAuth authentication is a separate flow and is not implemented.
 
 ## What works today
 
@@ -43,10 +42,50 @@ conn = dbapi.connect(
 A Firebolt engine started with no configuration has authentication disabled, so
 this is what you get out of the box locally.
 
+### Native SCRAM password login
+
+On a server that supports native SCRAM-SHA-256 authentication, explicitly set
+`firebolt.auth_type=native_scram`:
+
+```python
+import os
+import adbc_driver_manager.dbapi as dbapi
+
+with dbapi.connect(
+    driver="firebolt",
+    db_kwargs={
+        "uri": "https://engine.example.com:3474",
+        "firebolt.auth_type": "native_scram",
+        "username": "ana",
+        "password": os.environ["FIREBOLT_PASSWORD"],
+    },
+) as conn:
+    with conn.cursor() as cursor:
+        cursor.execute("SELECT 1")
+        print(cursor.fetchall())
+```
+
+You can also use a `firebolt://` URI with its default `ssl_mode=verify-full`.
+For a private CA, set `firebolt.ssl_certificate_path` to its PEM bundle.
+Plaintext HTTP, URI credentials, and TLS without full verification are refused.
+
+At connect time the driver exchanges proofs over HTTPS using SCRAM-SHA-256
+([RFC 5802](https://www.rfc-editor.org/rfc/rfc5802),
+[RFC 7677](https://www.rfc-editor.org/rfc/rfc7677), and
+[RFC 7804](https://www.rfc-editor.org/rfc/rfc7804)). The password stays on the
+client. The driver checks the server's proof before using its bearer token.
+It applies SASLprep where possible and uses the original password bytes if
+SASLprep rejects them, they are invalid UTF-8, or the non-ASCII password exceeds
+4,096 bytes.
+All connections to the same `AdbcDatabase` share that token. The driver refreshes
+it before expiry, or reauthenticates and retries once after a 401 with a Bearer
+challenge. The server must issue that challenge before executing the request.
+
 ### A bearer token you already have
 
-If your engine accepts a bearer token, pass it as `firebolt.token` and the
-driver sends `Authorization: Bearer <token>` on every request:
+If your engine accepts a bearer token, set `firebolt.auth_type` to `access_token`
+and pass the token as `firebolt.access_token`. The driver sends
+`Authorization: Bearer <token>` on every request:
 
 ```python
 import os
@@ -55,7 +94,8 @@ conn = dbapi.connect(
     driver="/path/to/libadbc_driver_firebolt.so",
     db_kwargs={
         "uri": "http://engine.internal:3473",
-        "firebolt.token": os.environ["FIREBOLT_TOKEN"],
+        "firebolt.auth_type": "access_token",
+        "firebolt.access_token": os.environ["FIREBOLT_TOKEN"],
     },
 )
 ```
@@ -70,9 +110,10 @@ Two caveats:
   exposed on the wire to anything other than a loopback address. Firebolt's SDK
   specification forbids sending a token over an unencrypted transport for exactly
   this reason. The driver does not enforce it yet.
-- **`firebolt.token` is temporary.** The specification has no
-  connection-string field for a raw JWT; it comes from the environment instead.
-  This option will be removed when the driver reads `FIREBOLT_TOKEN` itself.
+- **The driver does not read `FIREBOLT_TOKEN` itself.** Firebolt's specification
+  takes a raw JWT only from that environment variable. This driver keeps
+  `firebolt.access_token` as well, because an ADBC application may need a
+  different token for each connection.
 
 ### Getting a token
 
@@ -86,7 +127,7 @@ export FIREBOLT_TOKEN="$(firebolt token <engine-url>)"
 `firebolt token` is designed as a credentials process for exactly this purpose,
 with stable exit codes (`0` ok, `2` retriable, `3` re-authentication required).
 
-## What Firebolt's model actually is
+## Discovery-based OAuth authentication
 
 Worth reading before you wire up anything permanent, because it is not the model
 older Firebolt SDKs used.
@@ -143,9 +184,9 @@ Tracked separately; none of it is implemented here yet.
 |-----|-------------|
 | `ssl_mode` only inside a `firebolt://` URI | There it takes `verify-full` (the default) or `disable`; `verify-ca` and `require` are refused. With an `http(s)://` `uri`, TLS follows the scheme: `https://` always verifies the peer (`verify-full`), `http://` is plaintext. A token is not refused over plaintext. |
 | No `/.well-known/firebolt` discovery | The driver cannot tell whether an engine wants authentication; you have to know. |
-| No `client_credentials` grant | No `username` / `password`; you must obtain a token out of band. |
-| No `FIREBOLT_TOKEN` support | You have to read the variable yourself and pass `firebolt.token`. |
-| No token cache or `401` retry | An expired token surfaces as an error; nothing re-acquires it. |
+| No `client_credentials` grant | `firebolt.auth_type=password` (`username` / `password`) returns `ADBC_STATUS_NOT_IMPLEMENTED`; you must obtain a token out of band. |
+| No `FIREBOLT_TOKEN` support | You have to read the variable yourself and pass `firebolt.access_token`. |
+| No refresh of a caller-supplied token | With `access_token`, obtain a fresh token yourself if it expires. |
 | No `engine` selector | You cannot choose an engine behind a gateway. |
 
 ## References

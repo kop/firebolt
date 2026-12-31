@@ -18,7 +18,9 @@
 #include "HttpHeaderParse.h"
 #include "IO/ReadBufferFromMemory.h"
 #include "IO/ReadHelpers.h"
+#include "TlsConfig.h"
 #include "fb2/Fb2LegacyMode.h"
+#include "native/Session.h"
 
 #include <cstdio>
 #include <cstring>
@@ -41,7 +43,7 @@ namespace
     }
 
     // libcurl's read and seek callbacks for an upload part held in a ReadBufferFromMemory.
-    // Seeking to the start lets libcurl send the request again (the FB2 401 retry).
+    // Seeking to the start lets libcurl send the request again on a 401 retry.
     size_t readUploadPart(char * buffer, size_t size, size_t nitems, void * payload)
     {
         size_t bytes_read = 0;
@@ -56,6 +58,25 @@ namespace
         if (offset < 0 || !static_cast<ReadBufferFromMemory *>(payload)->seek(static_cast<size_t>(offset)))
             return CURL_SEEKFUNC_FAIL;
         return CURL_SEEKFUNC_OK;
+    }
+
+    using HeaderList = std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>;
+
+    bool appendHeader(HeaderList & headers, const char * header)
+    {
+        auto * updated = curl_slist_append(headers.get(), header);
+        if (!updated)
+            return false;
+        if (!headers)
+            headers.reset(updated); // curl appends in place when the list already exists.
+        return true;
+    }
+
+    StartedResponse failedRequest(Status status)
+    {
+        StartedResponse failed;
+        failed.response.transfer = std::move(status);
+        return failed;
     }
 
 } // namespace
@@ -84,26 +105,6 @@ std::string HttpClient::buildUrl(const std::unordered_map<std::string, std::stri
         add_param(k, v);
 
     return url;
-}
-
-curl_slist * HttpClient::buildAuthHeader(const std::string & token)
-{
-    curl_slist * headers = nullptr;
-    if (!token.empty())
-    {
-        std::string auth = "Authorization: Bearer " + token;
-        headers = curl_slist_append(headers, auth.c_str());
-    }
-    headers = curl_slist_append(headers, "Firebolt-Protocol-Version: 2.4");
-    return headers;
-}
-
-void HttpClient::applyTlsOptions() const
-{
-    // Peer and host verification are libcurl's defaults and stay on; this only
-    // says which CA bundle backs them.  Empty for http://.
-    if (!fb_conn.db->ca_bundle_path.empty())
-        curl_easy_setopt(handles->easy, CURLOPT_CAINFO, fb_conn.db->ca_bundle_path.c_str());
 }
 
 void HttpClient::parseResponseHeaders(HttpResponse & resp) const
@@ -155,23 +156,62 @@ CURL * HttpClient::takeHandle()
 
 StartedResponse HttpClient::sendAndAwaitResponseStart(std::initializer_list<const char *> extra_headers, long idle_timeout_sec)
 {
+    const auto & native_session = fb_conn.native_session;
+    std::string token;
+    if (native_session)
+    {
+        if (auto status = native_session->bearerToken(token, fb_conn.db->timeout_sec); !status.ok())
+        {
+            return failedRequest(std::move(status));
+        }
+    }
+    // Native servers can advertise keep-alive and then close the socket when
+    // the next TLS request arrives. libcurl may resend that POST on a fresh
+    // socket, even after writing request bytes. Avoid the ambiguous replay.
+    if (native_session
+        && (curl_easy_setopt(handles->easy, CURLOPT_FRESH_CONNECT, 1L) != CURLE_OK
+            || curl_easy_setopt(handles->easy, CURLOPT_FORBID_REUSE, 1L) != CURLE_OK))
+        return failedRequest({ADBC_STATUS_IO, "Could not configure native SCRAM query request"});
     // The headers are rebuilt per attempt: a retry after re-authentication must
     // carry the new token.
     for (int attempt = 0;; ++attempt)
     {
         // FB2 SaaS (Legacy) mode hook: the token comes from the mode's cache.
-        const std::string token = fb_conn.fb2 ? fb_conn.fb2->bearerToken() : fb_conn.token;
-        curl_slist * headers = buildAuthHeader(token);
+        if (!native_session)
+            token = fb_conn.fb2 ? fb_conn.fb2->bearerToken() : fb_conn.token;
+        HeaderList headers(nullptr, &curl_slist_free_all);
+        if (!appendHeader(headers, "Firebolt-Protocol-Version: 2.4")
+            || (!token.empty() && !appendHeader(headers, ("Authorization: Bearer " + token).c_str())))
+            return failedRequest({ADBC_STATUS_INTERNAL, "Could not allocate query HTTP headers"});
         for (const char * header : extra_headers)
-            headers = curl_slist_append(headers, header);
+            if (!appendHeader(headers, header))
+                return failedRequest({ADBC_STATUS_INTERNAL, "Could not allocate query HTTP headers"});
 
         StartedResponse started;
-        started.body = std::make_unique<ReadBufferFromHttpResponse>(handles, headers, idle_timeout_sec);
         HttpResponse & resp = started.response;
+        started.body = std::make_unique<ReadBufferFromHttpResponse>(handles, headers.get(), idle_timeout_sec);
+        // NOLINTNEXTLINE(bugprone-unused-return-value): the response stream owns the header list now.
+        headers.release();
         resp.transfer = started.body->receiveMoreBody();
         curl_easy_getinfo(handles->easy, CURLINFO_RESPONSE_CODE, &resp.http_code);
         if (resp.transfer.ok() && !resp.isSuccess())
             resp.transfer = readToEnd(*started.body, resp.error_message);
+
+        const bool bearer_rejected = native_session && resp.http_code == 401 && hasBearerChallenge(handles->easy);
+        if (bearer_rejected && resp.transfer.ok() && attempt == 0)
+        {
+            // A Bearer challenge rejects the native session before execution.
+            // A data-source Basic challenge can arrive after a statement ran.
+            started.body.reset();
+            if (auto status = native_session->refreshRejectedToken(token, fb_conn.db->timeout_sec); !status.ok())
+                return failedRequest(std::move(status));
+            continue;
+        }
+        // Once a 2xx has arrived the token was accepted, even if the response
+        // body later fails to download.
+        const bool interrupted = !resp.transfer.ok() && (resp.http_code < 200 || resp.http_code >= 300);
+        if (native_session && (bearer_rejected || interrupted))
+            native_session->discardToken(token);
 
         // FB2 SaaS (Legacy) mode hook: one re-authentication and retry on 401.
         // Safe for any statement: a 401 is decided before the statement runs.
@@ -212,7 +252,8 @@ StartedResponse HttpClient::startQuery(const std::string & sql, const std::unord
     // Copied: the request may outlive `sql`.
     curl_easy_setopt(handle, CURLOPT_POSTFIELDSIZE, static_cast<long>(sql.size()));
     curl_easy_setopt(handle, CURLOPT_COPYPOSTFIELDS, sql.c_str());
-    applyTlsOptions();
+    if (applyTlsOptions(handle, fb_conn.db->ca_bundle_path) != CURLE_OK)
+        return failedRequest({ADBC_STATUS_IO, "Could not configure query TLS options"});
 
     // Content-Type: text/plain so the server knows body is raw SQL.  Accept names
     // the Arrow IPC compression codecs firebolt.arrow_compression allows, out of
@@ -239,19 +280,20 @@ HttpResponse HttpClient::executeInsert(
     std::string url = buildUrl(session_params);
     curl_easy_setopt(handle, CURLOPT_URL, url.c_str());
     curl_easy_setopt(handle, CURLOPT_TIMEOUT, fb_conn.db->timeout_sec);
-    applyTlsOptions();
+    if (applyTlsOptions(handle, fb_conn.db->ca_bundle_path) != CURLE_OK)
+        return failedRequest({ADBC_STATUS_IO, "Could not configure upload TLS options"}).response;
 
     // Build multipart/form-data using curl_mime
-    curl_mime * mime = curl_mime_init(handle);
+    const std::unique_ptr<curl_mime, decltype(&curl_mime_free)> mime(curl_mime_init(handle), &curl_mime_free);
 
     // SQL part
-    curl_mimepart * sql_part = curl_mime_addpart(mime);
+    curl_mimepart * sql_part = curl_mime_addpart(mime.get());
     curl_mime_name(sql_part, "sql");
     curl_mime_type(sql_part, "text/plain; charset=utf-8");
     curl_mime_data(sql_part, sql.c_str(), sql.size());
 
     // Arrow IPC part
-    curl_mimepart * arrow_part = curl_mime_addpart(mime);
+    curl_mimepart * arrow_part = curl_mime_addpart(mime.get());
     curl_mime_name(arrow_part, "data.arrow");
     curl_mime_filename(arrow_part, "data.arrow");
     curl_mime_type(arrow_part, "application/octet-stream");
@@ -259,12 +301,10 @@ HttpResponse HttpClient::executeInsert(
     ReadBufferFromMemory payload(arrow_ipc_bytes);
     curl_mime_data_cb(arrow_part, static_cast<curl_off_t>(arrow_ipc_bytes.size()), readUploadPart, seekUploadPart, nullptr, &payload);
 
-    curl_easy_setopt(handle, CURLOPT_MIMEPOST, mime);
+    curl_easy_setopt(handle, CURLOPT_MIMEPOST, mime.get());
 
     // CURLOPT_TIMEOUT bounds the whole upload, so no wait of its own.
-    HttpResponse resp = readWholeResponse(sendAndAwaitResponseStart({}, 0));
-    curl_mime_free(mime);
-    return resp;
+    return readWholeResponse(sendAndAwaitResponseStart({}, 0));
 }
 
 } // namespace firebolt::adbc

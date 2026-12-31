@@ -53,6 +53,9 @@ struct ParsedUrl
     std::string host; // lower case; an IPv6 literal keeps its brackets
     std::string port; // the explicit port, or the scheme's default one
     bool has_userinfo = false; // user[:password]@ before the host
+    std::string path;
+    std::optional<std::string> query;
+    bool has_fragment = false;
 };
 
 // nullopt when libcurl does not accept `url` as an absolute URL with a host, or
