@@ -407,7 +407,8 @@ static AdbcStatusCode DatabaseSetOption(AdbcDatabase * db, const char * key, con
                 fdb,
                 error,
                 ADBC_STATUS_INVALID_ARGUMENT,
-                "Option 'firebolt.auth_type' must be one of none, password, native_scram, service_account or access_token; got '" + v + "'");
+                "Option 'firebolt.auth_type' must be one of none, password, native_scram, service_account or access_token; got '" + v
+                    + "'");
         fdb->auth_type = *auth_type;
     }
     else if (k == ADBC_OPTION_USERNAME)
