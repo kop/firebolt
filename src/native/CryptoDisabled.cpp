@@ -12,17 +12,44 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "postgres_fe.h"
+#include "native/Crypto.h"
 
-#include "common/string.h"
-
-// The only function SASLprep needs from PostgreSQL's common/string.c.
-bool pg_is_ascii(const char * text)
+namespace firebolt::adbc::native
 {
-    for (; *text; ++text)
-    {
-        if (IS_HIGHBIT_SET(*text))
-            return false;
-    }
-    return true;
+
+bool cryptoAvailable()
+{
+    return false;
 }
+
+bool randomBytes(std::span<uint8_t>)
+{
+    return false;
+}
+
+bool sha256(std::string_view, Sha256Digest &)
+{
+    return false;
+}
+
+bool hmacSha256(std::string_view, std::string_view, Sha256Digest &)
+{
+    return false;
+}
+
+bool pbkdf2Sha256(std::string_view, std::string_view, uint32_t, Sha256Digest &)
+{
+    return false;
+}
+
+std::string encodeBase64(std::string_view)
+{
+    return {};
+}
+
+std::optional<std::string> decodeBase64(std::string_view)
+{
+    return std::nullopt;
+}
+
+} // namespace firebolt::adbc::native

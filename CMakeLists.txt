@@ -326,7 +326,7 @@ add_library(adbc_saslprep STATIC
     "${_postgres_src}/src/common/saslprep.c"
     "${_postgres_src}/src/common/unicode_norm.c"
     "${_postgres_src}/src/common/wchar.c"
-    src/native/postgres/pg_is_ascii.c
+    src/native/postgres/saslprep_frontend.c
 )
 set_target_properties(adbc_saslprep PROPERTIES
     C_STANDARD 11
@@ -345,6 +345,18 @@ if (MSVC)
 elseif (FIREBOLT_ADBC_STRIP_DEP_DEBUG AND CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(adbc_saslprep PRIVATE -g0)
 endif ()
+
+set(_native_crypto src/native/CryptoDisabled.cpp)
+set(_native_crypto_libraries)
+if (_use_boringssl)
+    set(_native_crypto src/native/CryptoBoringSsl.cpp)
+    set(_native_crypto_libraries adbc_crypto)
+    set_source_files_properties(${_native_crypto} PROPERTIES INCLUDE_DIRECTORIES "${_boringssl_src}/include")
+elseif (WITH_SSL AND WIN32)
+    set(_native_crypto src/native/CryptoCng.cpp)
+    set(_native_crypto_libraries bcrypt crypt32)
+endif ()
+set(_native_sources src/native/Scram.cpp ${_native_crypto})
 
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Version.h.in"
@@ -366,6 +378,7 @@ add_library(adbc_driver_firebolt SHARED
     src/TlsConfig.cpp
     src/FireboltUri.cpp
     ${_fb2_sources}
+    ${_native_sources}
 )
 
 set_target_properties(adbc_driver_firebolt PROPERTIES
@@ -396,6 +409,7 @@ target_link_libraries(adbc_driver_firebolt PRIVATE
     ${_nanoarrow_ipc_target}
     ${_ipc_codec_targets}
     adbc_saslprep
+    ${_native_crypto_libraries}
 )
 if (UNIX)
     target_link_libraries(adbc_driver_firebolt PRIVATE m pthread)
@@ -488,6 +502,8 @@ if (FIREBOLT_ADBC_BUILD_TESTS)
         tests/unit/firebolt_uri_test.cpp
         tests/unit/read_buffer_from_memory_test.cpp
         tests/unit/saslprep_test.cpp
+        tests/unit/native_scram_test.cpp
+        ${_native_sources}
         src/FireboltUri.cpp
         ${_fb2_tests}
         src/ArrowIpcStream.cpp
@@ -520,6 +536,7 @@ if (FIREBOLT_ADBC_BUILD_TESTS)
         ${_nanoarrow_ipc_target}
         ${_ipc_codec_targets}
         adbc_saslprep
+        ${_native_crypto_libraries}
         ${_curl_target}
         ${CMAKE_DL_LIBS}
     )
