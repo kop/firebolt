@@ -335,7 +335,7 @@ set_target_properties(adbc_saslprep PROPERTIES
 )
 target_compile_definitions(adbc_saslprep PRIVATE FRONTEND)
 target_include_directories(adbc_saslprep PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/native/postgres")
-target_include_directories(adbc_saslprep SYSTEM PUBLIC "${_postgres_src}/src/include")
+target_include_directories(adbc_saslprep SYSTEM PRIVATE "${_postgres_src}/src/include")
 if (WIN32)
     # PostgreSQL's port.h includes the Winsock-backed netinet/in.h and arpa/inet.h shims.
     target_include_directories(adbc_saslprep SYSTEM PRIVATE "${_postgres_src}/src/include/port/win32")

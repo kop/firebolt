@@ -41,23 +41,20 @@ namespace
         return bytes;
     }
 
-    bool readHeader(CURL * handle, const char * name, std::string & value)
+    std::string readHeader(CURL * handle, const char * name)
     {
         struct curl_header * header = nullptr;
-        const CURLHcode result = curl_easy_header(handle, name, 0, CURLH_HEADER, -1, &header);
-        if (result != CURLHE_OK)
-            return result == CURLHE_MISSING || result == CURLHE_NOHEADERS;
-        if (header->amount != 1 || std::string_view(header->value).size() > 8192)
-            return false;
-        value = header->value;
-        return true;
+        if (curl_easy_header(handle, name, 0, CURLH_HEADER, -1, &header) != CURLHE_OK || !header || !header->value || header->amount != 1
+            || std::string_view(header->value).size() > 8192)
+            return {};
+        return header->value;
     }
 
     struct HttpsLogin
     {
         std::string url;
         std::string ca_bundle_path;
-        LoginReply operator()(const std::string & authorization, long timeout_sec) const
+        LoginReply operator()(LoginRound round, const std::string & authorization, long timeout_sec) const
         {
             LoginReply reply;
             const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> handle(curl_easy_init(), &curl_easy_cleanup);
@@ -92,9 +89,10 @@ namespace
                 return reply;
             }
             curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &reply.http_status);
-            if ((reply.http_status == 401 && !readHeader(easy, "WWW-Authenticate", reply.challenge))
-                || (reply.http_status == 200 && !readHeader(easy, "Authentication-Info", reply.authentication_info)))
-                reply.transfer = {ADBC_STATUS_IO, "Malformed SCRAM login headers"};
+            if (round == LoginRound::First && reply.http_status == 401)
+                reply.challenge = readHeader(easy, "WWW-Authenticate");
+            if (round == LoginRound::Final && reply.http_status == 200)
+                reply.authentication_info = readHeader(easy, "Authentication-Info");
             return reply;
         }
     };

@@ -32,7 +32,13 @@ struct LoginReply
     std::string body;
 };
 
-using LoginTransport = std::function<LoginReply(const std::string & authorization, long timeout_sec)>;
+enum class LoginRound
+{
+    First,
+    Final,
+};
+
+using LoginTransport = std::function<LoginReply(LoginRound round, const std::string & authorization, long timeout_sec)>;
 
 struct LoginResult
 {

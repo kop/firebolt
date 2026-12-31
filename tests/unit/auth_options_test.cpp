@@ -163,10 +163,14 @@ TEST(AuthTypeTest, NativeScramRequiresItsCredentialsAndVerifiedTls)
          {"firebolt.access_token", "jwt"}},
         ADBC_STATUS_INVALID_ARGUMENT,
         "firebolt.access_token");
-    ExpectRejected(
-        {{"uri", kUri}, {"firebolt.auth_type", "native_scram"}, {"username", "alice"}, {"password", "pw"}, {"firebolt.account", "acct"}},
-        ADBC_STATUS_INVALID_ARGUMENT,
-        "native_scram");
+    const auto with_fb2 = InitWith(
+        {{"uri", "https://alice:sentinel@localhost"},
+         {"firebolt.auth_type", "native_scram"},
+         {"username", "alice"},
+         {"password", "sentinel"},
+         {"firebolt.account", "acct"}});
+    EXPECT_EQ(with_fb2.code, ADBC_STATUS_INVALID_ARGUMENT);
+    EXPECT_EQ(with_fb2.message.find("sentinel"), std::string::npos);
 }
 
 TEST(AuthTypeTest, NativeScramRefusesBuildWithoutTls)

@@ -14,12 +14,11 @@
 
 #include <gtest/gtest.h>
 
-#include <cstdlib>
-#include <memory>
+#include "native/postgres/saslprep_frontend.h"
 
-extern "C" {
-#include "common/saslprep.h"
-}
+#include <cstdlib>
+#include <cstring>
+#include <memory>
 
 namespace
 {
@@ -27,16 +26,16 @@ namespace
 void expectPrepared(const char * input, const char * expected)
 {
     char * raw_output = nullptr;
-    const auto result = pg_saslprep(input, &raw_output);
+    const auto result = firebolt_saslprep(input, static_cast<int>(std::strlen(input)), &raw_output);
     const std::unique_ptr<char, decltype(&std::free)> output(raw_output, &std::free);
-    ASSERT_EQ(result, SASLPREP_SUCCESS);
+    ASSERT_EQ(result, FIREBOLT_SASLPREP_SUCCESS);
     EXPECT_STREQ(output.get(), expected);
 }
 
-void expectRejected(const char * input, pg_saslprep_rc expected)
+void expectRejected(const char * input, FireboltSaslprepResult expected)
 {
     char * raw_output = nullptr;
-    EXPECT_EQ(pg_saslprep(input, &raw_output), expected);
+    EXPECT_EQ(firebolt_saslprep(input, static_cast<int>(std::strlen(input)), &raw_output), expected);
     EXPECT_EQ(raw_output, nullptr);
     std::free(raw_output);
 }
@@ -56,21 +55,21 @@ TEST(SaslprepTest, MapsSpaceAndSoftHyphenAndNormalizesRomanNumeral)
 
 TEST(SaslprepTest, RejectsMixedBidi)
 {
-    expectRejected("\xd8\xa7latin\xd8\xa7", SASLPREP_PROHIBITED); // ASCII between two U+0627 characters.
+    expectRejected("\xd8\xa7latin\xd8\xa7", FIREBOLT_SASLPREP_PROHIBITED); // ASCII between two U+0627 characters.
 }
 
 TEST(SaslprepTest, RejectsUnassignedCodePoints)
 {
-    expectRejected("\xf0\x9f\x98\x80", SASLPREP_PROHIBITED); // U+1F600.
-    expectRejected("\xea\x9f\xb8", SASLPREP_PROHIBITED); // U+A7F8.
+    expectRejected("\xf0\x9f\x98\x80", FIREBOLT_SASLPREP_PROHIBITED); // U+1F600.
+    expectRejected("\xea\x9f\xb8", FIREBOLT_SASLPREP_PROHIBITED); // U+A7F8.
 }
 
 TEST(SaslprepTest, RejectsPrivateUseCodePoint)
 {
-    expectRejected("\xee\x80\x80", SASLPREP_PROHIBITED); // U+E000.
+    expectRejected("\xee\x80\x80", FIREBOLT_SASLPREP_PROHIBITED); // U+E000.
 }
 
 TEST(SaslprepTest, RejectsInvalidUtf8)
 {
-    expectRejected("\xff", SASLPREP_INVALID_UTF8);
+    expectRejected("\xff", FIREBOLT_SASLPREP_INVALID_UTF8);
 }

@@ -154,7 +154,7 @@ CURL * HttpClient::takeHandle()
     return handles->easy;
 }
 
-StartedResponse HttpClient::sendAndAwaitResponseStart(std::initializer_list<const char *> extra_headers, long idle_timeout_sec, bool upload)
+StartedResponse HttpClient::sendAndAwaitResponseStart(std::initializer_list<const char *> extra_headers, long idle_timeout_sec)
 {
     const auto & native_session = fb_conn.native_session;
     std::string token;
@@ -209,8 +209,8 @@ StartedResponse HttpClient::sendAndAwaitResponseStart(std::initializer_list<cons
         }
         // Once a 2xx has arrived the token was accepted, even if the response
         // body later fails to download.
-        const bool upload_interrupted = upload && !resp.transfer.ok() && (resp.http_code < 200 || resp.http_code >= 300);
-        if (native_session && (bearer_rejected || upload_interrupted))
+        const bool interrupted = !resp.transfer.ok() && (resp.http_code < 200 || resp.http_code >= 300);
+        if (native_session && (bearer_rejected || interrupted))
             native_session->discardToken(token);
 
         // FB2 SaaS (Legacy) mode hook: one re-authentication and retry on 401.
@@ -304,7 +304,7 @@ HttpResponse HttpClient::executeInsert(
     curl_easy_setopt(handle, CURLOPT_MIMEPOST, mime.get());
 
     // CURLOPT_TIMEOUT bounds the whole upload, so no wait of its own.
-    return readWholeResponse(sendAndAwaitResponseStart({}, 0, /*upload=*/true));
+    return readWholeResponse(sendAndAwaitResponseStart({}, 0));
 }
 
 } // namespace firebolt::adbc

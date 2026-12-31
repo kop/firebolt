@@ -43,6 +43,8 @@ class ScramServer:
         self.reject_login = False
         self.bad_proof = False
         self.no_offer = False
+        self.repeat_login_challenge = None
+        self.close_query = False
         self.redirect = False
         self.close_upload = False
         self.reject_upload = False
@@ -54,6 +56,9 @@ class ScramServer:
     def respond(self, method, path, headers, body):
         with self.lock:
             if body is None:
+                if self.close_query and path != "/auth/session":
+                    self.close_query = False
+                    return (0, b"", [])
                 if headers.get("Content-Type", "").startswith("multipart/form-data"):
                     if self.close_upload:
                         self.close_upload = False
@@ -91,6 +96,10 @@ class ScramServer:
         assert self.password not in message
         if "sid" not in params:
             self.logins += 1
+            if self.repeat_login_challenge == "oversized":
+                return (401, b"", [("WWW-Authenticate", "SCRAM-SHA-256 " + "x" * 8192)])
+            if self.repeat_login_challenge == "first":
+                return (401, b"", [("WWW-Authenticate", "SCRAM-SHA-256")] * 2)
             if self.no_offer:
                 return (401, self.password.encode(), [("WWW-Authenticate", "Bearer")])
             if self.redirect:
@@ -119,6 +128,8 @@ class ScramServer:
             self.password, self.salt, 4096, first, challenge, without_proof
         )
         if proof != client or self.reject_login:
+            if self.repeat_login_challenge == "final":
+                return (401, b"", [("WWW-Authenticate", "SCRAM-SHA-256")] * 2)
             return (401, self.password.encode(), [])
         if self.bad_proof:
             server = b64(bytes(32))
@@ -261,6 +272,49 @@ def test_failed_relogin_is_reported_without_replay(native_mock):
         assert protocol.password not in str(error.value)
         assert protocol.logins == 2
         assert len(protocol.query_tokens) == 1
+
+
+@pytest.mark.parametrize(
+    ("round_name", "message"),
+    [
+        ("first", "did not offer SCRAM"),
+        ("oversized", "did not offer SCRAM"),
+        ("final", "SCRAM credentials rejected"),
+    ],
+)
+def test_unusable_login_challenges_preserve_auth_error(
+    native_mock, round_name, message
+):
+    protocol, _, options = native_mock
+    protocol.repeat_login_challenge = round_name
+    protocol.reject_login = True
+    with pytest.raises(adbc.Error, match=message) as error, connect(options):
+        pytest.fail("unexpected successful login")
+    assert error.value.status_code == adbc.AdbcStatusCode.UNAUTHENTICATED
+
+
+def test_untrusted_ca_prevents_sending_login_request(native_mock, tls_mock_server):
+    protocol, server, options = native_mock
+    options["firebolt.ssl_certificate_path"] = tls_mock_server.tls_cert
+    with (
+        pytest.raises(adbc.Error, match="SCRAM login transport failed"),
+        connect(options),
+    ):
+        pytest.fail("unexpected successful login")
+    assert not server.captured
+    assert protocol.logins == 0
+
+
+def test_interrupted_query_is_not_replayed_and_invalidates_token(native_mock):
+    protocol, _, options = native_mock
+    with connect(options) as connection, connection.cursor() as cursor:
+        protocol.close_query = True
+        with pytest.raises(adbc.Error):
+            cursor.execute("SELECT 1 /*" + "x" * (8 * 1024 * 1024) + "*/")
+        assert protocol.logins == 1
+        assert not protocol.query_tokens
+        query(connection)
+        assert protocol.logins == 2
 
 
 @pytest.mark.parametrize(

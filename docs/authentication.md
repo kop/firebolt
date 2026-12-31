@@ -74,6 +74,9 @@ At connect time the driver exchanges proofs over HTTPS using SCRAM-SHA-256
 [RFC 7677](https://www.rfc-editor.org/rfc/rfc7677), and
 [RFC 7804](https://www.rfc-editor.org/rfc/rfc7804)). The password stays on the
 client. The driver checks the server's proof before using its bearer token.
+It applies SASLprep where possible and uses the original password bytes if
+SASLprep rejects them, they are invalid UTF-8, or the non-ASCII password exceeds
+4,096 bytes.
 All connections to the same `AdbcDatabase` share that token. The driver refreshes
 it before expiry, or reauthenticates and retries once after a 401 with a Bearer
 challenge. The server must issue that challenge before executing the request.

@@ -230,7 +230,7 @@ database. The driver verifies the server proof before sending the token and
 refreshes it before expiry. A 401 with a `WWW-Authenticate: Bearer` challenge may
 be replayed once after a successful login; the server must issue that challenge
 before executing. Native requests use fresh sockets because libcurl can retry
-an ambiguous failure on a reused socket. An upload interrupted before a success
+an ambiguous failure on a reused socket. A transport failure before a success
 response invalidates its token for the next request.
 
 Don't model Core auth on this driver's options or on Firebolt 2.0 SaaS — service

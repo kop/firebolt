@@ -14,6 +14,8 @@
 
 """Opt-in acceptance against a dedicated native server with five-second tokens.
 
+Run directly with pytest, outside ``runner.py``:
+``python -m pytest tests/integration/tests/native_scram_live``.
 Set FIREBOLT_NATIVE_URL, FIREBOLT_NATIVE_CA, FIREBOLT_NATIVE_USER and
 FIREBOLT_NATIVE_PASSWORD. For the restart test, set FIREBOLT_NATIVE_RESTART to
 the path of an executable that restarts that server on the same endpoint,

@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include <curl/curl.h>
 #include <nlohmann/json.hpp>
 
 namespace firebolt::adbc::native
@@ -115,7 +116,7 @@ login(std::string_view username, std::string_view prepared_password, std::string
     const std::string client_first = encodeBase64(exchange.firstMessage());
     if (client_first.empty())
         return {{ADBC_STATUS_INTERNAL, "Could not encode the SCRAM client message"}, {}, {}};
-    LoginReply first = post(std::string(SCHEME) + " data=" + client_first, timeout_sec);
+    LoginReply first = post(LoginRound::First, std::string(SCHEME) + " data=" + client_first, timeout_sec);
     if (!first.transfer.ok())
         return {std::move(first.transfer), {}, {}};
     if ((first.http_status >= 300 && first.http_status < 400) || first.http_status >= 500 || first.http_status == 0)
@@ -123,7 +124,7 @@ login(std::string_view username, std::string_view prepared_password, std::string
 
     const auto header = std::string_view(first.challenge);
     const size_t space = header.find_first_of(" \t");
-    if (first.http_status != 401 || header.substr(0, space) != SCHEME || space == std::string_view::npos)
+    if (first.http_status != 401 || space != SCHEME.size() || !curl_strnequal(header.data(), SCHEME.data(), SCHEME.size()))
         return {
             {ADBC_STATUS_UNAUTHENTICATED, "Server did not offer SCRAM-SHA-256 login (HTTP " + std::to_string(first.http_status) + ')'},
             {},
@@ -140,7 +141,8 @@ login(std::string_view username, std::string_view prepared_password, std::string
     const std::string client_final = encodeBase64(exchange.finalMessage());
     if (client_final.empty())
         return {{ADBC_STATUS_INTERNAL, "Could not encode the SCRAM client message"}, {}, {}};
-    LoginReply final = post(std::string(SCHEME) + " sid=" + std::string(challenge->sid) + ", data=" + client_final, timeout_sec);
+    LoginReply final
+        = post(LoginRound::Final, std::string(SCHEME) + " sid=" + std::string(challenge->sid) + ", data=" + client_final, timeout_sec);
     if (!final.transfer.ok())
         return {std::move(final.transfer), {}, {}};
     if (final.http_status == 401 || final.http_status == 403)
@@ -174,9 +176,10 @@ Status Session::tokenLocked(std::string & token, long timeout_sec)
         const std::string nonce = encodeBase64({reinterpret_cast<const char *>(random.data()), random.size()});
         // Use the start of the final request: the token is minted during that round.
         steady_clock::time_point issued_after;
-        const LoginTransport timed_post = [&](const std::string & authorization, long timeout) {
-            issued_after = steady_clock::now();
-            return post(authorization, timeout);
+        const LoginTransport timed_post = [&](LoginRound round, const std::string & authorization, long timeout) {
+            if (round == LoginRound::Final)
+                issued_after = steady_clock::now();
+            return post(round, authorization, timeout);
         };
         LoginResult result = login(username, password, nonce, timed_post, timeout_sec);
         if (!result.status.ok())

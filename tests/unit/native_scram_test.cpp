@@ -86,14 +86,29 @@ TEST_F(NativeScramTest, LargeIterationCountAndPassword)
     EXPECT_EQ(encodeBase64(asBytes(digest)), "5e3LLlb2hQYuuQB0UhYexBBf6YY2XJme/zT1VOQISME=");
 }
 
-TEST(NativePasswordTest, PreparesAndValidatesBeforeScram)
+TEST_F(NativeScramTest, RandomBytesFillsNonceBuffers)
+{
+    std::array<uint8_t, 18> first{};
+    std::array<uint8_t, 18> second{};
+    ASSERT_TRUE(randomBytes(first));
+    ASSERT_TRUE(randomBytes(second));
+    EXPECT_NE(first, second);
+}
+
+TEST(NativePasswordTest, PreparesOrPreservesPasswordBytes)
 {
     std::string prepared;
     ASSERT_TRUE(preparePassword("full\xc2\xa0width\xe2\x85\xa8\xc2\xad", prepared).ok());
     EXPECT_EQ(prepared, "full widthIX");
-    EXPECT_EQ(preparePassword(std::string_view("x\0y", 3), prepared).code, ADBC_STATUS_INVALID_ARGUMENT);
-    EXPECT_EQ(preparePassword("\xf0", prepared).code, ADBC_STATUS_INVALID_ARGUMENT);
-    EXPECT_EQ(preparePassword("\xee\x80\x80", prepared).code, ADBC_STATUS_INVALID_ARGUMENT);
-    EXPECT_EQ(preparePassword(std::string(4096, 'x') + "\xc3\xa9", prepared).code, ADBC_STATUS_INVALID_ARGUMENT);
-    EXPECT_TRUE(preparePassword(std::string(4097, 'x'), prepared).ok());
+    EXPECT_EQ(preparePassword("", prepared).code, ADBC_STATUS_INVALID_ARGUMENT);
+    for (const auto & password :
+         {std::string("x\0y", 3),
+          std::string("\xf0"),
+          std::string("\xee\x80\x80"),
+          std::string(4096, 'x') + "\xc2\xa0",
+          std::string(4097, 'x')})
+    {
+        ASSERT_TRUE(preparePassword(password, prepared).ok());
+        EXPECT_EQ(prepared, password);
+    }
 }

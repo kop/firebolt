@@ -13,16 +13,12 @@
 // limitations under the License.
 
 #include "native/Scram.h"
+#include "native/postgres/saslprep_frontend.h"
 
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
 #include <memory>
-
-extern "C" {
-#include "common/saslprep.h"
-int firebolt_saslprep_valid_utf8(const char * text, int size);
-}
 
 namespace firebolt::adbc::native
 {
@@ -104,26 +100,22 @@ namespace
 
 Status preparePassword(std::string_view password, std::string & prepared)
 {
-    if (password.empty() || password.find('\0') != std::string_view::npos)
-        return {ADBC_STATUS_INVALID_ARGUMENT, "SCRAM password is empty or contains a NUL byte"};
-    if (std::ranges::all_of(password, isAscii))
+    if (password.empty())
+        return {ADBC_STATUS_INVALID_ARGUMENT, "SCRAM password is empty"};
+    if (password.size() <= MAX_NON_ASCII_PASSWORD && !std::ranges::all_of(password, isAscii))
     {
-        prepared = password;
-        return {};
+        char * raw = nullptr;
+        const auto result = firebolt_saslprep(std::string(password).c_str(), static_cast<int>(password.size()), &raw);
+        const std::unique_ptr<char, decltype(&std::free)> output(raw, &std::free);
+        if (result == FIREBOLT_SASLPREP_OOM)
+            return {ADBC_STATUS_INTERNAL, "Could not allocate memory for SASLprep"};
+        if (result == FIREBOLT_SASLPREP_SUCCESS)
+        {
+            prepared = output.get();
+            return {};
+        }
     }
-    if (password.size() > MAX_NON_ASCII_PASSWORD)
-        return {ADBC_STATUS_INVALID_ARGUMENT, "Non-ASCII SCRAM passwords may be at most 4096 bytes"};
-    // pg_saslprep's verifier assumes a multibyte sequence fits in the buffer.
-    if (!firebolt_saslprep_valid_utf8(password.data(), static_cast<int>(password.size())))
-        return {ADBC_STATUS_INVALID_ARGUMENT, "SCRAM password is not valid UTF-8"};
-    char * raw = nullptr;
-    const auto result = pg_saslprep(std::string(password).c_str(), &raw);
-    const std::unique_ptr<char, decltype(&std::free)> output(raw, &std::free);
-    if (result == SASLPREP_OOM)
-        return {ADBC_STATUS_INTERNAL, "Could not allocate memory for SASLprep"};
-    if (result != SASLPREP_SUCCESS)
-        return {ADBC_STATUS_INVALID_ARGUMENT, "SCRAM password is not accepted by SASLprep"};
-    prepared = output.get();
+    prepared = password;
     return {};
 }
 

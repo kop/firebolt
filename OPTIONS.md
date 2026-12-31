@@ -66,15 +66,17 @@ For `native_scram`, use `https://host[:port]` (an optional `/` is allowed) or
 `firebolt://host[:port]/[database]` with the default `ssl_mode=verify-full`.
 URI credentials, fragments, and HTTPS paths or query strings are refused.
 Both credential values must be non-empty. Usernames are matched byte for byte;
-non-ASCII passwords are limited to 4,096 bytes and prepared with SASLprep.
-Invalid UTF-8 and passwords rejected by SASLprep fail `Init`.
+the driver tries SASLprep on non-ASCII passwords up to 4,096 bytes. It uses the
+original password bytes if the password is longer, is invalid UTF-8, or SASLprep
+rejects it.
 
 `Init` logs in and verifies the server proof. Connections from the same database
 share the token. The driver refreshes it before expiry and retries a query or
 upload once after an HTTP 401 with a `WWW-Authenticate: Bearer` challenge. Other
 401 responses are returned as query errors. Native queries and uploads use
 fresh connections so an ambiguous transport failure cannot cause an automatic
-replay. Each login round has a 30-second timeout, reduced to
+replay. A transport error before a success response discards the token so the
+next request logs in again. Each login round has a 30-second timeout, reduced to
 `firebolt.timeout_sec` when that option is positive and less than 30 seconds.
 
 See [docs/authentication.md](docs/authentication.md) for login examples.
@@ -127,7 +129,7 @@ Errors:
 | a credential key of another `firebolt.auth_type`, or one the chosen method needs is missing | `ADBC_STATUS_INVALID_ARGUMENT` |
 | `firebolt.auth_type=service_account` without `firebolt.account` | `ADBC_STATUS_INVALID_ARGUMENT` |
 | `firebolt.auth_type=password` | `ADBC_STATUS_NOT_IMPLEMENTED` |
-| `native_scram` with plaintext, an incompatible URI, no TLS support, FB2 options, or invalid credentials encoding | `ADBC_STATUS_INVALID_ARGUMENT` |
+| `native_scram` with plaintext, an incompatible URI, no TLS support, FB2 options, or a username longer than 255 bytes | `ADBC_STATUS_INVALID_ARGUMENT` |
 | Native server rejects the login, doesn't offer SCRAM, or returns a non-matching server proof | `ADBC_STATUS_UNAUTHENTICATED` |
 | Native SCRAM login transport or response format failure | `ADBC_STATUS_IO` |
 | `firebolt.timeout_sec` not a non-negative integer | `ADBC_STATUS_INVALID_ARGUMENT` |

@@ -14,6 +14,9 @@
 
 #include "postgres_fe.h"
 
+#include "saslprep_frontend.h"
+
+#include "common/saslprep.h"
 #include "common/string.h"
 #include "mb/pg_wchar.h"
 
@@ -28,7 +31,22 @@ bool pg_is_ascii(const char * text)
     return true;
 }
 
-int firebolt_saslprep_valid_utf8(const char * text, int size)
+enum FireboltSaslprepResult firebolt_saslprep(const char * input, int length, char ** output)
 {
-    return pg_encoding_verifymbstr(PG_UTF8, text, size) == size;
+    // pg_saslprep's verifier assumes the whole multibyte sequence fits.
+    *output = NULL;
+    if (pg_encoding_verifymbstr(PG_UTF8, input, length) != length)
+        return FIREBOLT_SASLPREP_INVALID_UTF8;
+    switch (pg_saslprep(input, output))
+    {
+        case SASLPREP_SUCCESS:
+            return FIREBOLT_SASLPREP_SUCCESS;
+        case SASLPREP_INVALID_UTF8:
+            return FIREBOLT_SASLPREP_INVALID_UTF8;
+        case SASLPREP_OOM:
+            return FIREBOLT_SASLPREP_OOM;
+        case SASLPREP_PROHIBITED:
+            return FIREBOLT_SASLPREP_PROHIBITED;
+    }
+    return FIREBOLT_SASLPREP_PROHIBITED;
 }

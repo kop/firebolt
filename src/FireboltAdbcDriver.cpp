@@ -543,6 +543,52 @@ static AdbcStatusCode InitFb2LegacyMode(FireboltDatabase * fdb, AdbcError * erro
     return ADBC_STATUS_OK;
 }
 
+static Status InitNativeScram(FireboltDatabase & database)
+{
+    auto parsed = parseFireboltUri(database.url);
+    if (std::holds_alternative<Status>(parsed))
+        return {ADBC_STATUS_INVALID_ARGUMENT, "Invalid firebolt:// URI for native_scram; use verified TLS"};
+    auto * uri = std::get_if<FireboltUri>(&parsed);
+    const std::string & endpoint = uri ? uri->endpoint : database.url;
+    const auto source = parseUrl(database.url);
+    if (!source || source->has_userinfo || source->has_fragment || (!uri && (source->path != "/" || source->query))
+        || !hasSchemePrefix(endpoint, "https://"))
+        return {
+            ADBC_STATUS_INVALID_ARGUMENT,
+            "native_scram requires an HTTPS origin or a firebolt:// URI with ssl_mode=verify-full, without URI credentials"};
+    if (!curlSupportsTls() || !native::cryptoAvailable())
+        return {ADBC_STATUS_INVALID_ARGUMENT, "native_scram requires a driver built with TLS support"};
+
+    auto ca = resolveCaBundle(database.ssl_certificate_path);
+    if (!ca.status.ok())
+        return std::move(ca.status);
+    std::string prepared_password;
+    if (auto status = native::preparePassword(database.password, prepared_password); !status.ok())
+        return status;
+
+    initCurl();
+    std::string login_url = endpoint;
+    if (login_url.ends_with('/'))
+        login_url.pop_back();
+    login_url += "/auth/session";
+    auto session = std::make_shared<native::Session>(
+        database.username, std::move(prepared_password), native::makeLoginTransport(std::move(login_url), ca.path));
+    std::string token;
+    if (auto status = session->bearerToken(token, database.timeout_sec); !status.ok())
+        return status;
+
+    database.native_session = std::move(session);
+    database.ca_bundle_path = std::move(ca.path);
+    if (uri)
+    {
+        database.url = std::move(uri->endpoint);
+        if (database.database.empty())
+            database.database = std::move(uri->database);
+    }
+    database.initialized = true;
+    return {};
+}
+
 static AdbcStatusCode DatabaseInit(AdbcDatabase * db, AdbcError * error)
 try
 {
@@ -557,14 +603,9 @@ try
     if (Status status = ValidateAuthOptions(*fdb); !status.ok())
         return SetError(error, status.code, status.message);
 
-    const bool native_scram = fdb->auth_type == AuthType::NativeScram;
     // FB2 SaaS (Legacy) mode hook: the mode resolves the endpoint itself.
     if (fdb->fb2 && fdb->fb2->requested())
-    {
-        if (native_scram)
-            return SetError(error, ADBC_STATUS_INVALID_ARGUMENT, "firebolt.auth_type=native_scram cannot be used with FB2 options");
         return InitFb2LegacyMode(fdb, error);
-    }
 
     // Checked and named, but the client_credentials grant it needs is not built yet.
     if (fdb->auth_type == AuthType::Password)
@@ -576,32 +617,21 @@ try
     if (fdb->url.empty())
         return SetError(error, ADBC_STATUS_INVALID_ARGUMENT, "Database 'uri' option is required");
 
+    if (fdb->auth_type == AuthType::NativeScram)
+    {
+        const Status status = InitNativeScram(*fdb);
+        return status.ok() ? ADBC_STATUS_OK : SetError(error, status.code, status.message);
+    }
+
     // firebolt:// is the driver's own scheme (the one a driver manager maps to
     // this driver); it resolves to the HTTP endpoint every request goes to.  The
     // path names the database, and an explicit firebolt.database option wins.
     auto parsed = parseFireboltUri(fdb->url);
     if (const auto * uri_error = std::get_if<Status>(&parsed))
-    {
-        if (native_scram)
-            return SetError(error, ADBC_STATUS_INVALID_ARGUMENT, "Invalid firebolt:// URI for native_scram; use verified TLS");
         return SetError(error, uri_error->code, uri_error->message);
-    }
     auto * uri = std::get_if<FireboltUri>(&parsed);
     const bool from_firebolt_uri = uri != nullptr;
     const std::string & endpoint = from_firebolt_uri ? uri->endpoint : fdb->url;
-
-    if (native_scram)
-    {
-        const auto source = parseUrl(fdb->url);
-        if (!source || source->has_userinfo || source->has_fragment || (!from_firebolt_uri && (source->path != "/" || source->query))
-            || (from_firebolt_uri && source->query && *source->query != "ssl_mode=verify-full") || !hasSchemePrefix(endpoint, "https://"))
-            return SetError(
-                error,
-                ADBC_STATUS_INVALID_ARGUMENT,
-                "native_scram requires an HTTPS origin or a firebolt:// URI with ssl_mode=verify-full, without URI credentials");
-        if (!curlSupportsTls() || !native::cryptoAvailable())
-            return SetError(error, ADBC_STATUS_INVALID_ARGUMENT, "native_scram requires a driver built with TLS support");
-    }
 
     // Validate the endpoint here rather than letting libcurl reject it on the
     // first query, where the failure reads as a network error ("Unsupported
@@ -637,22 +667,6 @@ try
     }
 
     initCurl();
-    if (native_scram)
-    {
-        std::string prepared_password;
-        if (auto status = native::preparePassword(fdb->password, prepared_password); !status.ok())
-            return SetError(error, status.code, status.message);
-        std::string login_url = endpoint;
-        if (login_url.ends_with('/'))
-            login_url.pop_back();
-        login_url += "/auth/session";
-        auto session = std::make_shared<native::Session>(
-            fdb->username, std::move(prepared_password), native::makeLoginTransport(std::move(login_url), ca_bundle_path));
-        std::string token;
-        if (auto status = session->bearerToken(token, fdb->timeout_sec); !status.ok())
-            return SetError(error, status.code, status.message);
-        fdb->native_session = std::move(session);
-    }
 
     // Written last: a failed Init must leave the options as the caller set them.
     fdb->ca_bundle_path = std::move(ca_bundle_path);
