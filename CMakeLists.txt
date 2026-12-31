@@ -65,6 +65,7 @@ set(_nanoarrow_src "${ADBC_SUBMODULE_DIR}/nanoarrow")
 set(_gtest_src     "${ADBC_SUBMODULE_DIR}/googletest")
 set(_zstd_src      "${ADBC_SUBMODULE_DIR}/zstd")
 set(_lz4_src       "${ADBC_SUBMODULE_DIR}/lz4")
+set(_postgres_src  "${ADBC_SUBMODULE_DIR}/postgres")
 # nlohmann/json is header-only: no build, just its single-header include directory.
 set(_json_include  "${ADBC_SUBMODULE_DIR}/json/single_include")
 # Keep explicit archive paths for curl's OpenSSL detection hints.
@@ -77,6 +78,7 @@ require_dir("${_nanoarrow_src}" "nanoarrow source submodule")
 require_dir("${_json_include}" "nlohmann/json source submodule")
 require_dir("${_zstd_src}" "zstd source submodule")
 require_dir("${_lz4_src}" "lz4 source submodule")
+require_dir("${_postgres_src}/src/common" "PostgreSQL source submodule")
 set(_use_boringssl OFF)
 if (WITH_SSL AND NOT WIN32)
     set(_use_boringssl ON)
@@ -318,6 +320,32 @@ if (FIREBOLT_ADBC_STRIP_DEP_DEBUG)
     target_compile_options(adbc_lz4 PRIVATE -g0)
 endif ()
 
+# Use PostgreSQL's SASLprep and Unicode tables without building libpq or running
+# PostgreSQL's configure. Only these sources see our frontend config headers.
+add_library(adbc_saslprep STATIC
+    "${_postgres_src}/src/common/saslprep.c"
+    "${_postgres_src}/src/common/unicode_norm.c"
+    "${_postgres_src}/src/common/wchar.c"
+    src/native/postgres/pg_is_ascii.c
+)
+set_target_properties(adbc_saslprep PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    C_VISIBILITY_PRESET hidden
+)
+target_compile_definitions(adbc_saslprep PRIVATE FRONTEND)
+target_include_directories(adbc_saslprep PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/native/postgres")
+target_include_directories(adbc_saslprep SYSTEM PUBLIC "${_postgres_src}/src/include")
+if (WIN32)
+    # PostgreSQL's port.h includes the Winsock-backed netinet/in.h and arpa/inet.h shims.
+    target_include_directories(adbc_saslprep SYSTEM PRIVATE "${_postgres_src}/src/include/port/win32")
+endif ()
+if (MSVC)
+    target_compile_definitions(adbc_saslprep PRIVATE NOMINMAX strdup=_strdup)
+elseif (FIREBOLT_ADBC_STRIP_DEP_DEBUG AND CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(adbc_saslprep PRIVATE -g0)
+endif ()
+
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Version.h.in"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/Version.h"
@@ -367,6 +395,7 @@ target_link_libraries(adbc_driver_firebolt PRIVATE
     ${_nanoarrow_target}
     ${_nanoarrow_ipc_target}
     ${_ipc_codec_targets}
+    adbc_saslprep
 )
 if (UNIX)
     target_link_libraries(adbc_driver_firebolt PRIVATE m pthread)
@@ -458,6 +487,7 @@ if (FIREBOLT_ADBC_BUILD_TESTS)
         tests/unit/tls_config_test.cpp
         tests/unit/firebolt_uri_test.cpp
         tests/unit/read_buffer_from_memory_test.cpp
+        tests/unit/saslprep_test.cpp
         src/FireboltUri.cpp
         ${_fb2_tests}
         src/ArrowIpcStream.cpp
@@ -489,6 +519,7 @@ if (FIREBOLT_ADBC_BUILD_TESTS)
         ${_nanoarrow_target}
         ${_nanoarrow_ipc_target}
         ${_ipc_codec_targets}
+        adbc_saslprep
         ${_curl_target}
         ${CMAKE_DL_LIBS}
     )
