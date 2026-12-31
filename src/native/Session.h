@@ -63,7 +63,7 @@ private:
     std::string password;
     LoginTransport post;
     std::string cached_token;
-    std::chrono::steady_clock::time_point refresh_at{};
+    std::chrono::steady_clock::time_point refresh_at;
 };
 
 } // namespace firebolt::adbc::native
