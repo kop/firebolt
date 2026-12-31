@@ -85,7 +85,12 @@ TEST(AuthTypeTest, DefaultsToNone)
 TEST(AuthTypeTest, UnknownValueRejected)
 {
     for (const char * value : {"", "basic", "Password", "service-account", "token"})
-        ExpectRejected({{"uri", kUri}, {"firebolt.auth_type", value}}, ADBC_STATUS_INVALID_ARGUMENT, "firebolt.auth_type");
+    {
+        const auto result = InitWith({{"uri", kUri}, {"firebolt.auth_type", value}});
+        EXPECT_EQ(result.code, ADBC_STATUS_INVALID_ARGUMENT);
+        EXPECT_NE(result.message.find("firebolt.auth_type"), std::string::npos);
+        EXPECT_NE(result.message.find("got '" + std::string(value) + "'"), std::string::npos);
+    }
 }
 
 TEST(AuthTypeTest, MethodIsNeverInferredFromCredentials)

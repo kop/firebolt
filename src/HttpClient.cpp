@@ -165,9 +165,9 @@ StartedResponse HttpClient::sendAndAwaitResponseStart(std::initializer_list<cons
             return failedRequest(std::move(status));
         }
     }
-    // libcurl may automatically resend a POST after a receive error on a reused
-    // socket. Native requests use fresh sockets so only a verified HTTP 401
-    // can trigger replay. The handle still retains its DNS and TLS session caches.
+    // Native servers can advertise keep-alive and then close the socket when
+    // the next TLS request arrives. libcurl may resend that POST on a fresh
+    // socket, even after writing request bytes. Avoid the ambiguous replay.
     if (native_session
         && (curl_easy_setopt(handles->easy, CURLOPT_FRESH_CONNECT, 1L) != CURLE_OK
             || curl_easy_setopt(handles->easy, CURLOPT_FORBID_REUSE, 1L) != CURLE_OK))
@@ -207,7 +207,10 @@ StartedResponse HttpClient::sendAndAwaitResponseStart(std::initializer_list<cons
                 return failedRequest(std::move(status));
             continue;
         }
-        if (native_session && (bearer_rejected || (upload && !resp.transfer.ok())))
+        // Once a 2xx has arrived the token was accepted, even if the response
+        // body later fails to download.
+        const bool upload_interrupted = upload && !resp.transfer.ok() && (resp.http_code < 200 || resp.http_code >= 300);
+        if (native_session && (bearer_rejected || upload_interrupted))
             native_session->discardToken(token);
 
         // FB2 SaaS (Legacy) mode hook: one re-authentication and retry on 401.
@@ -221,13 +224,6 @@ StartedResponse HttpClient::sendAndAwaitResponseStart(std::initializer_list<cons
         parseResponseHeaders(resp);
         if (!resp.isSuccess())
             started.body.reset();
-        if (upload && native_session && started.body)
-        {
-            resp.transfer = readToEnd(*started.body, resp.body);
-            started.body.reset();
-            if (!resp.transfer.ok())
-                native_session->discardToken(token);
-        }
         return started;
     }
 }

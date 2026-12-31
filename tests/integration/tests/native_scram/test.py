@@ -24,7 +24,7 @@ import pyarrow as pa
 import pytest
 from adbc_driver_manager import dbapi
 from conftest import ADBC_DRIVER_PATH
-from helpers.mock_firebolt_server import MockFireboltServer
+from helpers.mock_firebolt_server import Disconnect, MockFireboltServer
 from helpers.scram import b64, fields, proofs, unb64
 
 
@@ -46,6 +46,7 @@ class ScramServer:
         self.redirect = False
         self.close_upload = False
         self.reject_upload = False
+        self.interrupt_upload_response = False
         self.interrupted_uploads = 0
         self.uploads = []
         self.lock = threading.Lock()
@@ -79,6 +80,8 @@ class ScramServer:
                 return (401, b"token rejected", headers)
             if headers.get("Content-Type", "").startswith("multipart/form-data"):
                 self.uploads.append(body)
+                if self.interrupt_upload_response:
+                    return (200, b"", [], [b"accepted", Disconnect()])
             return (200, b"", [])
 
     def login(self, authorization):
@@ -310,3 +313,16 @@ def test_401_upload_replays_the_complete_payload(native_mock):
         assert protocol.logins == 2
         assert len(protocol.uploads) == 1
         assert b"a distinct Arrow payload" in protocol.uploads[0]
+
+
+def test_interrupted_successful_upload_response_keeps_token(native_mock):
+    protocol, _, options = native_mock
+    with connect(options) as connection, connection.cursor() as cursor:
+        protocol.interrupt_upload_response = True
+        with pytest.raises(adbc.Error):
+            cursor.adbc_ingest(
+                "test", pa.table({"text": ["accepted payload"]}), mode="append"
+            )
+        assert len(protocol.uploads) == 1
+        query(connection)
+        assert protocol.logins == 1
